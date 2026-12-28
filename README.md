@@ -1,0 +1,50 @@
+# Pi-Flash-Server
+
+Schreibt Images übers Netzwerk auf SSD, SD-Karte oder USB-Laufwerk eines Raspberry Pi 5 (auch 500 und CM5), ohne dass du
+etwas umstecken musst. Bedient wird er im Browser.
+
+1. Image wählen und auf *Flashen* tippen.
+2. Pi neu starten. Er lädt ein kleines Linux in den Arbeitsspeicher.
+3. Ziellaufwerk auswählen und das Löschen bestätigen.
+4. Der Pi schreibt, liest alles zur Kontrolle zurück und startet neu.
+
+Ohne Auftrag bietet der Server nichts an, und der Pi startet normal von seinen eigenen Laufwerken.
+
+## Server
+
+Docker auf x86-64 im selben LAN wie der Pi, auch in einem LXC. Belegt werden Port 8090 (Weboberfläche) und UDP 69 (TFTP).
+
+```bash
+git clone https://github.com/kernelguru/kernelguru-pi-flash-server /opt/pi-flash-server
+cd /opt/pi-flash-server
+bash setup.sh
+```
+
+Images (`.img`, `.img.gz`, `.img.xz`) im Browser hochladen oder nach `data/images` legen. Das Image von
+[malum-linux-builder](https://github.com/kernelguru/malum-linux-builder) erscheint von selbst. Aktualisieren:
+`git pull && bash setup.sh`.
+
+## Pi, einmalig
+
+Unter Raspberry Pi OS, `SERVER` ist die IP des Servers:
+
+```bash
+curl -s http://SERVER:8090/pi-setup.sh -o pi-setup.sh && sudo bash pi-setup.sh
+sudo reboot
+```
+
+Das stellt im Bootloader die Reihenfolge Netzwerk, SD-Karte, NVMe, USB ein (`BOOT_ORDER=0xf4612`) und die Adresse des
+Servers (`TFTP_IP`). Zurück geht es mit `sudo bash pi-setup.sh zurueck`. Der Server braucht eine feste IP. Am Router
+ändert sich nichts. Ohne LAN-Kabel oder bei ausgeschaltetem Server dauert jeder Start etwas länger.
+
+## Sicherheit
+
+- Geschrieben wird erst, wenn du das Laufwerk im Browser bestätigt hast.
+- Das Image bekommt nur, wer den Schlüssel des Auftrags hat. Den erhält der erste Pi, der sich nach dem Tippen auf
+  *Flashen* meldet. TFTP und HTTP sind unverschlüsselt, also nur im eigenen Netz betreiben.
+
+## Entwicklung
+
+`go test ./...` prüft Server und Schreibprogramm, `test/e2e.sh` den ganzen Ablauf in einem emulierten ARM-Rechner.
+Kernel und Gerätebäume kommen unverändert aus [raspberrypi/firmware](https://github.com/raspberrypi/firmware),
+die Hilfsprogramme aus [BusyBox](https://busybox.net) (GPL-2.0). Der eigene Code steht unter der [MIT-Lizenz](LICENSE).

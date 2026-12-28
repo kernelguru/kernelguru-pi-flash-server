@@ -1,0 +1,34 @@
+name: Docker
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+      - run: go vet ./... && go test ./...
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/kernelguru/kernelguru-pi-flash-server:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-arm cpio jq
+      - name: Kompletter Durchlauf im Emulator
+        run: sudo env "PATH=$PATH" bash test/e2e.sh
+      - name: Veröffentlichen
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push ghcr.io/kernelguru/kernelguru-pi-flash-server:latest
