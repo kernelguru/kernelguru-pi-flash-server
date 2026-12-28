@@ -91,13 +91,22 @@ func (s *server) find(id string) (entry, string, bool) {
 func (s *server) openBoot(name, client, local string) (io.Reader, int64, error) {
 	token, ok := s.jobs.boot(client, name == "cmdline.txt")
 	if !ok {
+		reason := "es ist kein Auftrag offen, also startet er normal"
+		if j := s.jobs.snapshot(); j != nil && j.open() {
+			reason = "der offene Auftrag gehört einem anderen Pi (" + j.Pi + ") oder läuft gerade"
+		}
+		log.Printf("TFTP: %s fragt nach %s, abgelehnt: %s", client, name, reason)
 		return nil, 0, os.ErrNotExist
 	}
 	if name == "cmdline.txt" {
 		text := cmdline("http://"+net.JoinHostPort(local, s.port), token)
 		return strings.NewReader(text), int64(len(text)), nil
 	}
-	return bootFile(s.boot, name)
+	f, size, err := bootFile(s.boot, name)
+	if err != nil {
+		log.Printf("TFTP: %s fragt nach %s, gibt es hier nicht (meist normal)", client, name)
+	}
+	return f, size, err
 }
 
 func answer(w http.ResponseWriter, code int, v any) {

@@ -39,6 +39,13 @@ Das stellt im Bootloader die Reihenfolge Netzwerk, SD-Karte, NVMe, USB ein (`BOO
 Servers (`TFTP_IP`). Zurück geht es mit `sudo bash pi-setup.sh zurueck`. Der Server braucht eine feste IP. Am Router
 ändert sich nichts. Ohne LAN-Kabel oder bei ausgeschaltetem Server dauert jeder Start etwas länger.
 
+## Der Pi startet trotzdem von der SD-Karte
+
+- Zuerst im Browser auf *Flashen* tippen, dann den Pi neu starten. Ohne offenen Auftrag startet er immer normal.
+- `docker logs -f pi-flash-server` zeigt jede Anfrage des Pi. Kommt beim Start keine an, fragt er das Netzwerk nicht:
+  `rpi-eeprom-config` auf dem Pi muss `BOOT_ORDER=0xf4612` und die richtige `TFTP_IP` zeigen.
+- Nur für den nächsten Start zuerst das Netzwerk: `sudo vcmailbox 0x0003808b 4 4 0xf4612; sudo reboot`
+
 ## Sicherheit
 
 - Geschrieben wird erst, wenn du das Laufwerk im Browser bestätigt hast.
