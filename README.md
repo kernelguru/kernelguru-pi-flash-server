@@ -36,8 +36,8 @@ sudo reboot
 ```
 
 Das stellt im Bootloader die Reihenfolge Netzwerk, SD-Karte, NVMe, USB ein (`BOOT_ORDER=0xf4612`) und die Adresse des
-Servers (`TFTP_IP`). Zurück geht es mit `sudo bash pi-setup.sh zurueck`. Der Server braucht eine feste IP. Am Router
-ändert sich nichts. Ohne LAN-Kabel oder bei ausgeschaltetem Server dauert jeder Start etwas länger.
+Servers (`TFTP_IP`). Dazu kommt die aktuelle LAN-IP des Pi als feste Adresse für den Bootloader (`CLIENT_IP`), weil DHCP
+dort nicht immer rechtzeitig klappt. Reserviere sie am besten im Router. Zurück geht es mit `sudo bash pi-setup.sh zurueck`. Der Server braucht eine feste IP. Ohne LAN-Kabel oder bei ausgeschaltetem Server dauert jeder Start etwas länger.
 
 ## Der Pi startet trotzdem von der SD-Karte
 
