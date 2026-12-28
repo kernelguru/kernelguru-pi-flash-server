@@ -47,4 +47,4 @@ Servers (`TFTP_IP`). Zurück geht es mit `sudo bash pi-setup.sh zurueck`. Der Se
 
 `go test ./...` prüft Server und Schreibprogramm, `test/e2e.sh` den ganzen Ablauf in einem emulierten ARM-Rechner.
 Kernel und Gerätebäume kommen unverändert aus [raspberrypi/firmware](https://github.com/raspberrypi/firmware),
-die Hilfsprogramme aus [BusyBox](https://busybox.net) (GPL-2.0). Der eigene Code steht unter der [MIT-Lizenz](LICENSE).
+die Hilfsprogramme aus [BusyBox](https://busybox.net) (GPL-2.0). Lizenz: [GPL-3.0](LICENSE).

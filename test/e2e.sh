@@ -43,7 +43,7 @@ run() { # image, expected last phase
   for f in config.txt initramfs.gz kernel_2712.img; do curl -fsS "tftp://127.0.0.1/1a2b3c4d/$f" -o "$work/got"; cmp "$work/got" "$work/pi/$f"; done
   line="$(curl -fsS "tftp://127.0.0.1/1a2b3c4d/cmdline.txt")"
   line="${line/ttyAMA10,115200/ttyAMA0}"; line="${line/127.0.0.1/10.0.2.2}"; line="${line/console=tty1/}"
-  tr '\0' '\252' < /dev/zero | head -c 700M > "$work/ssd"   # something else was on it
+  head -c 700M /dev/zero | tr '\0' '\252' > "$work/ssd"   # something else was on it
   : > "$work/serial"
   timeout 900 qemu-system-aarch64 -M virt -cpu cortex-a76 -smp 4 -m 1024 -display none -monitor none -no-reboot \
     -serial "file:$work/serial" -kernel "$(echo "$work"/deb/boot/vmlinuz-*)" -initrd "$work/test/initramfs.gz" -append "$line" \
