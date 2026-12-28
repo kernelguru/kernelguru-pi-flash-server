@@ -16,7 +16,10 @@ image=ghcr.io/kernelguru/kernelguru-pi-flash-server:latest
 die() { echo "Fehler: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "bitte als root starten (sudo)"
 docker compose version >/dev/null 2>&1 || die "docker compose fehlt"
-[ -f .env ] && . ./.env
+# What is given now wins over what an earlier run saved in .env
+given_port="${WEB_PORT:-}"; given_dir="${IMAGE_DIR:-}"
+if [ -f .env ]; then . ./.env; fi
+WEB_PORT="${given_port:-${WEB_PORT:-}}"; IMAGE_DIR="${given_dir:-${IMAGE_DIR:-}}"
 WEB_PORT="${WEB_PORT:-8090}"
 case "$WEB_PORT" in *[!0-9]*) die "WEB_PORT muss eine Zahl sein" ;; esac
 malum=/opt/malum-linux-builder/data/out
@@ -46,7 +49,13 @@ if [ "$action" = password ] || [ ! -s data/password ]; then
   printf '%s\n' "$password" | docker run --rm -i -v "$PWD/data:/data" "$image" password || die "Passwort nicht gesetzt"
 fi
 
-docker compose up -d --force-recreate
+docker compose down 2>/dev/null || true
+used="$(ss -Hltnp "sport = :$WEB_PORT" 2>/dev/null || true)"
+[ -z "$used" ] || die "Port $WEB_PORT ist schon belegt: $used
+Anderen Port nehmen, zum Beispiel: WEB_PORT=8095 bash setup.sh"
+used="$(ss -Hlunp "sport = :69" 2>/dev/null || true)"
+[ -z "$used" ] || die "UDP-Port 69 (TFTP) ist schon belegt: $used"
+docker compose up -d
 for _ in $(seq 20); do
   curl -fs -o /dev/null "http://127.0.0.1:$WEB_PORT/" && break
   sleep 1

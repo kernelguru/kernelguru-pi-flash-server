@@ -24,12 +24,14 @@ Images (`.img`, `.img.gz`, `.img.xz`) im Browser hochladen oder nach `data/image
 [malum-linux-builder](https://github.com/kernelguru/malum-linux-builder) erscheint von selbst. Aktualisieren:
 `git pull && bash setup.sh`.
 
+Ist Port 8090 schon belegt: `WEB_PORT=8095 bash setup.sh`. Das Script merkt sich den Port in `.env`.
+
 ## Pi, einmalig
 
-Unter Raspberry Pi OS, `SERVER` ist die IP des Servers:
+Unter Raspberry Pi OS, `SERVER` ist die IP des Servers, `PORT` normalerweise 8090:
 
 ```bash
-curl -s http://SERVER:8090/pi-setup.sh -o pi-setup.sh && sudo bash pi-setup.sh
+curl -s http://SERVER:PORT/pi-setup.sh -o pi-setup.sh && sudo bash pi-setup.sh
 sudo reboot
 ```
 

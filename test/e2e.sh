@@ -11,7 +11,12 @@ head -c 30000000 /dev/urandom > "$work/raw"; truncate -s 300M "$work/raw"; head 
 truncate -s %512 "$work/raw"
 gzip -1c "$work/raw" > "$IMAGE_DIR/gross.img.gz"; xz -0 -T0 -c "$work/raw" > "$IMAGE_DIR/klein.img.xz"
 head -c 3000000 "$IMAGE_DIR/gross.img.gz" > "$IMAGE_DIR/kaputt.img.gz"
-bash setup.sh
+python3 -m http.server 8090 >/dev/null 2>&1 & other=$!; sleep 1
+if bash setup.sh; then echo "belegter Port nicht bemerkt"; exit 1; fi
+WEB_PORT=8095 bash setup.sh; curl -fsS http://127.0.0.1:8095/ | grep -q Pi-Flash-Server
+kill $other; wait $other 2>/dev/null || true
+bash setup.sh; curl -fsS http://127.0.0.1:8095/ | grep -q Pi-Flash-Server   # remembered
+WEB_PORT=8090 bash setup.sh
 
 # Debian's kernel and the drivers for the emulator's network card and SSD
 docker run --rm -v "$work:/w" debian:trixie bash -ec 'dpkg --add-architecture arm64; apt-get update -qq
