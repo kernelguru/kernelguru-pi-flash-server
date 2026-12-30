@@ -16,6 +16,13 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version: stable, cache: false }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-arm cpio jq gdisk
+      - name: Bootloader-Werkzeuge von Raspberry Pi zum Vergleichen
+        run: |
+          u=https://raw.githubusercontent.com/raspberrypi/rpi-eeprom/21f50c3f080d2429ecb0d29f5a428ebb6c234dc8
+          mkdir "$RUNNER_TEMP/eeprom" && cd "$RUNNER_TEMP/eeprom"
+          curl -fsSLO "$u/rpi-eeprom-config" && curl -fsSLO "$u/rpi-eeprom-digest" && chmod +x rpi-*
+          curl -fsSL -o pieeprom.bin "$u/firmware-2712/default/pieeprom-2026-12-02.bin"
+          echo "RPI_EEPROM=$PWD" >> "$GITHUB_ENV"; echo "PIEEPROM=$PWD/pieeprom.bin" >> "$GITHUB_ENV"
       - run: go vet ./... && go test -race ./...
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
@@ -26,7 +33,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Kompletter Durchlauf im Emulator
-        run: sudo env "PATH=$PATH" bash test/e2e.sh
+        run: sudo env "PATH=$PATH" "RPI_EEPROM=$RPI_EEPROM" bash test/e2e.sh
       - name: Veröffentlichen
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |

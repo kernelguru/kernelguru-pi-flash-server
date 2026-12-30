@@ -18,20 +18,29 @@ type Disk struct {
 	Size  int64  `json:"size"`
 }
 
-// Job is one image for one Pi, or a backup from it. There is at most one at a time, and only while it is open does the Pi get anything over TFTP.
+// Job is one image for one Pi, a backup from it, or a change of its boot order. There is at most one at a time, and only while it is open does the Pi get anything over TFTP.
 type Job struct {
-	Kind   string    `json:"kind"` // flash or backup
+	Kind   string    `json:"kind"` // flash, backup, boot (order for the next start) or order (for good)
 	Image  string    `json:"image"`
-	Phase  string    `json:"phase"` // armed, booting, ready, starting, writing or reading, syncing, verifying, done, error, cancelled, expired
+	Phase  string    `json:"phase"` // armed, booting, ready, starting, writing or reading, syncing, verifying, done, error, updating, failed, cancelled, expired
 	Pi     string    `json:"pi"`
 	Disks  []Disk    `json:"disks"`
 	Target string    `json:"target"`
 	Done   int64     `json:"done"`
 	Total  int64     `json:"total"`
 	Error  string    `json:"error"`
+	Note   string    `json:"note"`
+	Drive  string    `json:"drive"` // the one to start from
+	Order  string    `json:"order"`
+	Old    string    `json:"old"`    // boot order until now
+	Config string    `json:"config"` // the bootloader's settings with the new order
 	Began  time.Time `json:"began"`
 	path   string
 	token  string
+	boot   Boot
+	update []byte // bootloader image and its signature, only while the Pi is to fetch them
+	sig    []byte
+	sent   int
 	fault  string // why the server refused a backup; the Pi may only see a broken connection
 	seen   time.Time
 }
@@ -40,9 +49,14 @@ type Jobs struct {
 	mu  sync.Mutex
 	job *Job
 	now func() time.Time
+	// the bootloader image that new settings go into
+	eeprom []byte
 }
 
-const armedFor = 30 * time.Minute
+const (
+	armedFor = 30 * time.Minute
+	maxSent  = 8 // requests for one bootloader update; some ask twice, for the size and for the file
+)
 
 var (
 	errBusy   = errors.New("Es läuft gerade ein anderer Auftrag")
@@ -53,7 +67,7 @@ var (
 
 func (j *Job) open() bool {
 	switch j.Phase {
-	case "done", "cancelled", "expired":
+	case "done", "failed", "cancelled", "expired":
 		return false
 	}
 	return true
@@ -86,17 +100,21 @@ func (s *Jobs) snapshot() *Job {
 		return nil
 	}
 	c := *s.job
+	c.update, c.sig = nil, nil
 	c.Disks = append([]Disk{}, s.job.Disks...)
 	return &c
 }
 
-func (s *Jobs) arm(kind, image, path string) error {
+func (s *Jobs) arm(kind, image, path, drive string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.current(); j != nil && j.busy() && s.now().Sub(j.seen) < time.Minute {
 		return errBusy
 	}
-	s.job = &Job{Kind: kind, Image: image, path: path, Phase: "armed", token: rand.Text() + rand.Text(), seen: s.now(), Began: s.now()}
+	if j := s.current(); j != nil && j.Phase == "updating" && s.now().Sub(j.seen) < 5*time.Minute {
+		return errBusy
+	}
+	s.job = &Job{Kind: kind, Drive: drive, Image: image, path: path, Phase: "armed", token: rand.Text() + rand.Text(), seen: s.now(), Began: s.now()}
 	return nil
 }
 
@@ -120,7 +138,10 @@ func (s *Jobs) boot(client string, wantsToken bool) (token string, ok bool) {
 		return "", false
 	}
 	if wantsToken {
-		j.Pi, j.Phase, j.Disks, j.Error, j.seen = client, "booting", nil, "", s.now()
+		j.Pi, j.seen = client, s.now()
+		if j.Phase != "updating" {
+			j.Phase, j.Disks, j.Error = "booting", nil, ""
+		}
 	}
 	return j.token, true
 }
@@ -134,7 +155,7 @@ func (s *Jobs) agent(token string) *Job {
 	return nil
 }
 
-func (s *Jobs) poll(token string, disks []Disk) (cmd map[string]string, ok bool) {
+func (s *Jobs) poll(token string, disks []Disk, boot Boot) (cmd map[string]string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.agent(token)
@@ -142,9 +163,16 @@ func (s *Jobs) poll(token string, disks []Disk) (cmd map[string]string, ok bool)
 		return nil, false
 	}
 	j.Disks = disks
+	switch j.Kind {
+	case "boot":
+		j.Phase, j.Order = "starting", orderOf(j.Drive, false)
+		return map[string]string{"cmd": "boot", "order": j.Order}, true
+	case "order":
+		return map[string]string{"cmd": s.reorder(j, boot)}, true
+	}
 	switch j.Phase {
 	case "starting":
-		return map[string]string{"cmd": j.Kind, "target": j.Target, "image": j.Image}, true
+		return map[string]string{"cmd": j.Kind, "target": j.Target, "image": j.Image, "order": j.Order}, true
 	case "error":
 	default:
 		j.Phase = "ready"
@@ -152,12 +180,77 @@ func (s *Jobs) poll(token string, disks []Disk) (cmd map[string]string, ok bool)
 	return map[string]string{"cmd": "wait"}, true
 }
 
-// start gets the name of the new file for a backup.
-func (s *Jobs) start(want Disk, name string) error {
+// reorder is one step of changing the boot order for good, and says what the Pi has to do.
+func (s *Jobs) reorder(j *Job, boot Boot) string {
+	if j.Phase == "updating" {
+		if boot.ID == j.boot.ID { // it didn't hear that it should restart
+			return "reboot"
+		}
+		j.update, j.sig = nil, nil
+		if orderIn(boot.Config) == j.Order {
+			j.Phase = "done"
+		} else {
+			j.Phase, j.Error = "failed", "Der Pi hat den neuen Bootloader nicht übernommen. Es gilt weiter die alte Reihenfolge."
+			if j.sent == 0 {
+				j.Error += " Er hat die Datei nicht abgeholt."
+			}
+		}
+		return "reboot"
+	}
+	j.boot, j.Old, j.Order, j.Config = boot, orderIn(boot.Config), orderOf(j.Drive, true), ""
+	if err := updatable(boot, s.eeprom); err != nil {
+		j.Phase, j.Error = "failed", err.Error()
+		return "reboot"
+	}
+	if j.Old == j.Order {
+		j.Phase, j.Note = "done", "Der Pi war schon so eingestellt, es wurde nichts geschrieben."
+		return "reboot"
+	}
+	j.Phase, j.Config = "ready", reorder(boot.Config, j.Order)
+	return "wait"
+}
+
+// confirm prepares the new bootloader for the Pi's next start. order is what the user has seen.
+func (s *Jobs) confirm(order string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.current()
-	if j == nil || j.Phase != "ready" && j.Phase != "error" {
+	if j == nil || j.Kind != "order" || j.Phase != "ready" || j.Order != order {
+		return errNoJob
+	}
+	if s.now().Sub(j.seen) > 15*time.Second {
+		return errors.New("Der Pi antwortet gerade nicht")
+	}
+	image, err := withConfig(s.eeprom, j.Config)
+	if err != nil {
+		return err
+	}
+	j.update, j.sig, j.sent, j.Phase, j.Began = image, signature(image, s.now()), 0, "updating", s.now()
+	return nil
+}
+
+// bootloader is asked for the update files at every network start, and has them only after the user's confirmation.
+func (s *Jobs) bootloader(client, name string) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.current()
+	if j == nil || j.Phase != "updating" || j.Pi != client || j.update == nil {
+		return nil, false
+	}
+	j.seen = s.now()
+	if name == "pieeprom.sig" {
+		return j.sig, j.sent < maxSent // a Pi that can't write its bootloader could otherwise try for ever
+	}
+	j.sent++
+	return j.update, j.sent <= maxSent
+}
+
+// start gets the name of the new file for a backup.
+func (s *Jobs) start(want Disk, name string, after bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.current()
+	if j == nil || j.Kind != "flash" && j.Kind != "backup" || j.Phase != "ready" && j.Phase != "error" {
 		return errNoJob
 	}
 	if s.now().Sub(j.seen) > 15*time.Second {
@@ -168,6 +261,10 @@ func (s *Jobs) start(want Disk, name string) error {
 			j.Target, j.Phase, j.Error, j.fault, j.Done, j.Total, j.Began = d.Name, "starting", "", "", 0, 0, s.now()
 			if j.Kind == "backup" {
 				j.Image = name
+			}
+			j.Drive, j.Order = "", ""
+			if drive := driveOf(d.Kind); after && drive != "" && j.Kind == "flash" {
+				j.Drive, j.Order = drive, orderOf(drive, false)
 			}
 			return nil
 		}
@@ -189,7 +286,9 @@ func (s *Jobs) status(token, phase string, done, total int64, text string) bool 
 		return true
 	}
 	switch phase {
-	case "writing", "reading", "syncing", "verifying", "done", "error":
+	case "done":
+		j.Phase, j.Error, j.Note = phase, "", text
+	case "writing", "reading", "syncing", "verifying", "error", "failed":
 		j.Phase, j.Done, j.Total, j.Error = phase, done, total, text
 	}
 	return true

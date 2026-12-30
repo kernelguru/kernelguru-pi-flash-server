@@ -114,7 +114,7 @@ func TestAll(t *testing.T) {
 			t.Fatalf("%s: %d, expected %d", what, got, code)
 		}
 	}
-	for _, p := range []string{"GET /api/state", "POST /api/arm", "POST /api/start", "POST /api/backup", "GET /api/download/1/malum.img.gz", "PUT /api/images/a.img", "DELETE /api/images/a.img"} {
+	for _, p := range []string{"GET /api/state", "POST /api/arm", "POST /api/start", "POST /api/backup", "POST /api/boot", "POST /api/confirm", "GET /api/download/1/malum.img.gz", "PUT /api/images/a.img", "DELETE /api/images/a.img"} {
 		m, u, _ := strings.Cut(p, " ")
 		c, _ := call(m, u, nil, "")
 		want(p+" without login", c, 401)
@@ -168,9 +168,9 @@ func TestAll(t *testing.T) {
 		t.Fatal("a second Pi got the job")
 	}
 	disk := Disk{"nvme0n1", "NVMe", "Test", 256e9}
-	c, _ = call("POST", "/agent/poll", []Disk{disk}, "wrong")
+	c, _ = call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, "wrong")
 	want("wrong token", c, 410)
-	_, a := call("POST", "/agent/poll", []Disk{disk}, token)
+	_, a := call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, token)
 	if a["cmd"] != "wait" {
 		t.Fatal(a)
 	}
@@ -180,7 +180,7 @@ func TestAll(t *testing.T) {
 	want("other disk", c, 409)
 	c, _ = call("POST", "/api/start", disk, "")
 	want("start", c, 200)
-	_, a = call("POST", "/agent/poll", []Disk{disk}, token)
+	_, a = call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, token)
 	if a["cmd"] != "flash" || a["target"] != "nvme0n1" {
 		t.Fatal(a)
 	}
@@ -195,7 +195,7 @@ func TestAll(t *testing.T) {
 	if _, e := fetch(t, tftp, "cmdline.txt"); e != "error" {
 		t.Fatal("still boots from here after it is done")
 	}
-	c, _ = call("POST", "/agent/poll", []Disk{disk}, token)
+	c, _ = call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, token)
 	want("poll after done", c, 410)
 
 	_, a = call("GET", "/api/download/1/malum.img.gz", nil, "")
@@ -212,13 +212,13 @@ func TestAll(t *testing.T) {
 		want("backup "+a["raw"].(string), c, 200)
 		line, _ := fetch(t, tftp, "cmdline.txt")
 		_, token, _ := strings.Cut(strings.TrimSpace(string(line)), "flash.token=")
-		call("POST", "/agent/poll", []Disk{disk}, token)
+		call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, token)
 		c, _ = call("POST", "/agent/backup", []byte("early"), token)
 		want("backup before confirmation", c, 410)
 		start := map[string]any{"name": disk.Name, "kind": disk.Kind, "model": disk.Model, "size": disk.Size, "file": file}
 		c, a = call("POST", "/api/start", start, "")
 		want("start backup "+a["raw"].(string), c, 200)
-		_, a = call("POST", "/agent/poll", []Disk{disk}, token)
+		_, a = call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, token)
 		if a["cmd"] != "backup" || a["target"] != "nvme0n1" {
 			t.Fatal(a)
 		}

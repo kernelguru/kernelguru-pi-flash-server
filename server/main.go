@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -90,6 +91,12 @@ func (s *server) find(id string) (entry, string, bool) {
 }
 
 func (s *server) openBoot(name, client, local string) (io.Reader, int64, error) {
+	if name == "pieeprom.sig" || name == "pieeprom.upd" {
+		if b, ok := s.jobs.bootloader(client, name); ok {
+			log.Printf("TFTP: %s holt den neuen Bootloader (%s)", client, name)
+			return bytes.NewReader(b), int64(len(b)), nil
+		}
+	}
 	token, ok := s.jobs.boot(client, name == "cmdline.txt")
 	if !ok {
 		reason := "es ist kein Auftrag offen, also startet er normal"
@@ -221,7 +228,11 @@ func (s *server) handler() http.Handler {
 		j := s.jobs.snapshot()
 		out := map[string]any{"images": s.list(), "free": free(s.images), "job": j, "now": time.Now()}
 		if j != nil {
-			out["lost"] = j.Phase != "armed" && j.open() && time.Since(j.seen) > 25*time.Second
+			silence := 25 * time.Second
+			if j.Phase == "updating" { // two restarts
+				silence = 4 * time.Minute
+			}
+			out["lost"] = j.Phase != "armed" && j.open() && time.Since(j.seen) > silence
 			out["open"] = j.open()
 		}
 		answer(w, 200, out)
@@ -243,14 +254,43 @@ func (s *server) handler() http.Handler {
 		e, path, ok := s.find(in.ID)
 		if !ok {
 			refuse(w, 404, "Dieses Image gibt es nicht mehr")
-		} else if err := s.jobs.arm("flash", e.Name, path); err != nil {
+		} else if err := s.jobs.arm("flash", e.Name, path, ""); err != nil {
 			refuse(w, 409, err.Error())
 		} else {
 			answer(w, 200, map[string]bool{"ok": true})
 		}
 	})
 	user("POST /api/backup", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.jobs.arm("backup", "", ""); err != nil {
+		if err := s.jobs.arm("backup", "", "", ""); err != nil {
+			refuse(w, 409, err.Error())
+			return
+		}
+		answer(w, 200, map[string]bool{"ok": true})
+	})
+	user("POST /api/boot", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Drive  string
+			Always bool
+		}
+		_ = body(r, &in)
+		kind := "boot"
+		if in.Always {
+			kind = "order"
+		}
+		if drives[in.Drive] == "" {
+			refuse(w, 400, "Dieses Laufwerk kenne ich nicht")
+		} else if in.Always && s.jobs.eeprom == nil {
+			refuse(w, 500, "Auf dem Server fehlt das Bootloader-Image")
+		} else if err := s.jobs.arm(kind, "", "", in.Drive); err != nil {
+			refuse(w, 409, err.Error())
+		} else {
+			answer(w, 200, map[string]bool{"ok": true})
+		}
+	})
+	user("POST /api/confirm", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Order string }
+		_ = body(r, &in)
+		if err := s.jobs.confirm(in.Order); err != nil {
 			refuse(w, 409, err.Error())
 			return
 		}
@@ -271,7 +311,8 @@ func (s *server) handler() http.Handler {
 	user("POST /api/start", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Disk
-			File string `json:"file"`
+			File  string `json:"file"`
+			After bool   `json:"after"` // start from it afterwards
 		}
 		_ = body(r, &in)
 		if j := s.jobs.snapshot(); j != nil && j.Kind == "backup" {
@@ -285,7 +326,7 @@ func (s *server) handler() http.Handler {
 				return
 			}
 		}
-		if err := s.jobs.start(in.Disk, in.File); err != nil {
+		if err := s.jobs.start(in.Disk, in.File, in.After); err != nil {
 			refuse(w, 409, err.Error())
 			return
 		}
@@ -298,9 +339,12 @@ func (s *server) handler() http.Handler {
 
 	// The Pi, known by the job's token
 	mux.HandleFunc("POST /agent/poll", func(w http.ResponseWriter, r *http.Request) {
-		var disks []Disk
-		_ = body(r, &disks)
-		cmd, ok := s.jobs.poll(r.Header.Get("X-Flash-Token"), disks)
+		var in struct {
+			Disks []Disk
+			Boot  Boot
+		}
+		_ = body(r, &in)
+		cmd, ok := s.jobs.poll(r.Header.Get("X-Flash-Token"), in.Disks, in.Boot)
 		if !ok {
 			refuse(w, 410, "beendet")
 			return
@@ -377,6 +421,9 @@ func main() {
 	old, _ := filepath.Glob(filepath.Join(s.images, ".upload-*"))
 	for _, f := range old {
 		_ = os.Remove(f)
+	}
+	if s.jobs.eeprom, err = os.ReadFile(filepath.Join(*boot, "eeprom", "pieeprom.bin")); err != nil {
+		log.Printf("ohne Bootloader-Image: %v", err)
 	}
 	udp, err := net.ListenPacket("udp4", *tftp)
 	if err != nil {

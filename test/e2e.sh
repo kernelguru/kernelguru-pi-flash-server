@@ -51,6 +51,7 @@ boot() { # disk file: starts the emulator with an open job
     -serial "file:$work/serial" -kernel "$(echo "$work"/deb/boot/vmlinuz-*)" -initrd "$work/test/initramfs.gz" -append "$line" \
     -netdev user,id=n -device virtio-net-pci,netdev=n,romfile= \
     -drive "file=$1,format=raw,if=none,id=d" -device nvme,drive=d,serial=test-ssd </dev/null & vm=$!
+  if [ -n "${bootonly:-}" ]; then return; fi
   phase 240 ready
   disk="$(api "$base/api/state" | jq -c '.job.disks[0]')"; echo "$disk"
   [ "$(jq -r .name <<<"$disk")" = nvme0n1 ]
@@ -64,10 +65,11 @@ run() { # image, expected last phase
   api -d "{\"ID\":\"1/$1\"}" "$base/api/arm" >/dev/null
   head -c 700M /dev/zero | tr '\0' '\252' > "$work/ssd"   # something else was on it
   boot "$work/ssd"
-  api -d "$disk" "$base/api/start" >/dev/null
+  api -d "$(jq -c ".after=true" <<<"$disk")" "$base/api/start" >/dev/null
   phase 600 "$2"
   if [ "$2" = done ]; then
     finished
+    job note | grep "Startlaufwerk"   # the emulator has no Pi firmware to tell, but the image is written all the same
     cmp "$work/raw" <(head -c "$(stat -c %s "$work/raw")" "$work/ssd")
     [ "$(tail -c 1M "$work/ssd" | tr -d '\0' | wc -c)" = 0 ]
   else
@@ -107,6 +109,27 @@ boot "$work/ssd"
 api -d "$(jq -c '.file="halb"' <<<"$disk")" "$base/api/start" >/dev/null
 phase 60 "reading done"; api -d '{}' "$base/api/cancel" >/dev/null; wait $vm
 if [ "$p" = reading ]; then sleep 2; [ -z "$(docker exec pi-flash-server ls -A /data/images | grep -v '^Mein Backup' || true)" ]; fi
+
+echo "== Startlaufwerk, einmal: ohne Pi-Firmware eine klare Meldung"
+api -d '{"Drive":"usb"}' "$base/api/boot" >/dev/null
+bootonly=1 boot "$work/ssd"
+phase 240 failed; job error; finished
+
+echo "== Startlaufwerk, dauerhaft: Pi aus Skript, Dateien wie von Raspberry Pis Werkzeugen"
+pi() { # id, settings
+  token="$(curl -fsS "tftp://127.0.0.1/1a2b3c4d/cmdline.txt" | sed 's/.*flash.token=//')"
+  jq -n --arg id "$1" --arg c "$2" '{disks:[],boot:{id:$id,pi5:true,built:1750000000,config:$c}}' \
+    | curl -fsS -H "X-Flash-Token: $token" -d @- "$base/agent/poll"
+}
+api -d '{"Drive":"nvme","Always":true}' "$base/api/boot" >/dev/null
+pi eins $'[all]\nBOOT_UART=1\nBOOT_ORDER=0xf4612\nTFTP_IP=1.2.3.4\n' | grep wait
+if curl -fsS -m 5 "tftp://127.0.0.1/1a2b3c4d/pieeprom.upd" -o /dev/null; then echo "Bootloader ohne Bestätigung"; exit 1; fi
+job config > "$work/conf"; cat "$work/conf"
+api -d '{"Order":"0xf4162"}' "$base/api/confirm" >/dev/null
+for f in pieeprom.sig pieeprom.upd; do curl -fsS "tftp://127.0.0.1/1a2b3c4d/$f" -o "$work/$f"; done
+python3 "$RPI_EEPROM/rpi-eeprom-config" "$work/pieeprom.upd" | tee "$work/now"; grep -qx "BOOT_ORDER=0xf4162" "$work/now"; grep -qx "TFTP_IP=1.2.3.4" "$work/now"
+[ "$(head -1 "$work/pieeprom.sig")" = "$(sha256sum < "$work/pieeprom.upd" | cut -d' ' -f1)" ]
+pi zwei "$(cat "$work/now")" | grep reboot; phase 5 done
 
 echo "== Kernel des Pi 5 mit unserem Mini-Linux"
 timeout -k 2 60 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a76 -m 1024 -display none -monitor none -serial "file:$work/pi5" \

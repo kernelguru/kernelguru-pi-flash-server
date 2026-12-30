@@ -20,6 +20,21 @@ komprimiert und schickt es an den Server. Das fertige `.img.gz` steht in der Lis
 - Sind auf dem Server weniger als 1 GiB frei, bricht das Backup ab.
 - Im Image steckt alles, auch Passwörter und Schlüssel, und es ist nicht verschlüsselt.
 
+## Startlaufwerk
+
+**Nur beim nächsten Start:** NVMe, USB oder SD-Karte wählen, *Übernehmen*, Pi neu starten. Er holt kurz das kleine Linux und
+startet dann einmal vom gewählten Laufwerk. Geschrieben wird nichts. Nötig ist ein Bootloader ab dem 14.01.2025. Dasselbe
+macht nach dem Flashen der Haken *Danach einmal von diesem Laufwerk starten*.
+
+**Dauerhaft:** Der Pi meldet seine Bootloader-Einstellungen, und nach der Bestätigung im Browser aktualisiert er sich auf dem
+offiziellen Weg übers Netzwerk (`pieeprom.upd`). Danach startet er noch einmal das kleine Linux, und der Server prüft, ob die
+neue Reihenfolge gilt.
+
+- Geändert wird nur `BOOT_ORDER`, und das Netzwerk bleibt immer vorn. Die Version des Bootloaders wird dabei die
+  mitgelieferte vom 02.12.2026. Ist der Pi schon neuer, lehnt der Server ab, ebenso bei signiertem Start oder abgeschalteten Updates.
+- Währenddessen nicht ausschalten. Startet der Pi danach nicht mehr, hilft eine SD-Karte mit dem Bootloader aus dem
+  Raspberry Pi Imager (*Misc utility images*).
+
 Ohne Auftrag bietet der Server nichts an, und der Pi startet normal von seinen eigenen Laufwerken.
 
 ## Server
@@ -68,4 +83,5 @@ dort nicht immer rechtzeitig klappt. Reserviere sie am besten im Router. Zurück
 
 `go test ./...` prüft Server und Schreibprogramm, `test/e2e.sh` den ganzen Ablauf in einem emulierten ARM-Rechner.
 Kernel und Gerätebäume kommen unverändert aus [raspberrypi/firmware](https://github.com/raspberrypi/firmware),
+der Bootloader aus [rpi-eeprom](https://github.com/raspberrypi/rpi-eeprom) (nur für Raspberry Pi, Lizenz in `/boot/eeprom`),
 die Hilfsprogramme aus [BusyBox](https://busybox.net) (GPL-2.0). Lizenz: [GPL-3.0](LICENSE).

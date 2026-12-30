@@ -11,6 +11,12 @@ for f in kernel_2712.img LICENCE.broadcom COPYING.linux \
   overlays/overlay_map.dtb overlays/hat_map.dtb overlays/bcm2712d0.dtbo; do
   [ -s "$out/$f" ] || curl -fsSL --retry 5 -o "$out/$f" "https://raw.githubusercontent.com/raspberrypi/firmware/$commit/boot/$f"
 done
+# The Pi 5's bootloader, needed to change its boot order for good. It only goes to a Pi after a confirmation in the browser.
+eeprom=https://raw.githubusercontent.com/raspberrypi/rpi-eeprom/21f50c3f080d2429ecb0d29f5a428ebb6c234dc8
+mkdir -p "$out/eeprom"
+[ -s "$out/eeprom/pieeprom.bin" ] || curl -fsSL --retry 5 -o "$out/eeprom/pieeprom.bin" "$eeprom/firmware-2712/default/pieeprom-2026-12-02.bin"
+[ -s "$out/eeprom/LICENSE" ] || curl -fsSL --retry 5 -o "$out/eeprom/LICENSE" "$eeprom/LICENSE"
+echo "$(sha256sum < "$out/eeprom/pieeprom.bin")" | grep -q "^fe6328c136ec79210c8f025b2889b3b924e0a04b1af6f427d7cf078295ca1adc" || { echo "Bootloader-Image ist beschädigt"; exit 1; }
 cat > "$out/config.txt" <<EOF
 [all]
 kernel=kernel_2712.img

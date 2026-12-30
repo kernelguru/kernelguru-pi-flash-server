@@ -26,9 +26,10 @@ type Disk struct {
 }
 
 type command struct {
-	Cmd    string `json:"cmd"` // wait, flash, backup or reboot
+	Cmd    string `json:"cmd"` // wait, flash, backup, boot or reboot
 	Target string `json:"target"`
 	Image  string `json:"image"`
+	Order  string `json:"order"` // for the next start: with boot at once, with flash afterwards
 }
 
 type agent struct {
@@ -36,6 +37,7 @@ type agent struct {
 	http       *http.Client
 	last       time.Time
 	phase      string
+	boot       Boot
 }
 
 var errGone = errors.New("der Auftrag ist beendet")
@@ -114,7 +116,7 @@ type status struct {
 	Phase string `json:"phase"`
 	Done  int64  `json:"done"`
 	Total int64  `json:"total"`
-	Error string `json:"error,omitempty"`
+	Error string `json:"error,omitempty"` // or a remark if it is done
 }
 
 func (a *agent) report(phase string, done, total int64) {
@@ -150,12 +152,23 @@ func (a *agent) flash(c command, dev string) error {
 	return err
 }
 
+// tell makes sure that the server hears the result, or it would offer the same job after the restart.
+func (a *agent) tell(s status) {
+	a.phase = ""
+	for range 60 {
+		if e := a.post("/agent/status", s, nil); e == nil || errors.Is(e, errGone) {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 // run talks to the server until there is nothing left to do.
 func (a *agent) run(sys, dev string) {
 	for failures := 0; ; time.Sleep(time.Second) {
 		found := disks(sys)
 		var c command
-		err := a.post("/agent/poll", found, &c)
+		err := a.post("/agent/poll", map[string]any{"disks": found, "boot": a.boot}, &c)
 		if errors.Is(err, errGone) {
 			say("%v", err)
 			return
@@ -173,6 +186,14 @@ func (a *agent) run(sys, dev string) {
 		switch c.Cmd {
 		case "reboot":
 			return
+		case "boot":
+			s := status{Phase: "done"}
+			if err := bootNext(a.boot, c.Order); err != nil {
+				say("FEHLER: %v", err)
+				s = status{Phase: "failed", Error: err.Error()}
+			}
+			a.tell(s)
+			return
 		case "flash", "backup":
 			known := false
 			for _, d := range found {
@@ -188,14 +209,12 @@ func (a *agent) run(sys, dev string) {
 			if err != nil {
 				say("FEHLER: %v", err)
 				s = status{Phase: "error", Error: err.Error()}
-			}
-			a.phase = ""
-			for range 60 { // the server has to hear this, or it would offer the same job after the restart
-				if e := a.post("/agent/status", s, nil); e == nil || errors.Is(e, errGone) {
-					break
+			} else if c.Order != "" {
+				if e := bootNext(a.boot, c.Order); e != nil {
+					s.Error = "Das Startlaufwerk ließ sich nicht setzen: " + e.Error()
 				}
-				time.Sleep(time.Second)
 			}
+			a.tell(s)
 			if err == nil {
 				return
 			}
@@ -257,6 +276,7 @@ func main() {
 	if !pid1 {
 		a.url, a.token = os.Args[1], os.Args[2]
 		xzcat = []string{"xz", "-dc"}
+		a.boot = bootloader("/proc/device-tree")
 		a.run(os.Args[3], os.Args[4])
 		return
 	}
@@ -286,6 +306,7 @@ func main() {
 	}
 	say("Pi-Flash-Server: Mini-Linux gestartet, Server %s", a.url)
 	loadModules()
+	a.boot = bootloader("/proc/device-tree")
 	say("Netzwerk %s bereit. Weiter geht es im Browser: %s", network(), a.url)
 	a.run("/sys/block", "/dev")
 }
