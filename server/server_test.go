@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -112,7 +114,7 @@ func TestAll(t *testing.T) {
 			t.Fatalf("%s: %d, expected %d", what, got, code)
 		}
 	}
-	for _, p := range []string{"GET /api/state", "POST /api/arm", "POST /api/start", "PUT /api/images/a.img", "DELETE /api/images/a.img"} {
+	for _, p := range []string{"GET /api/state", "POST /api/arm", "POST /api/start", "POST /api/backup", "GET /api/download/1/malum.img.gz", "PUT /api/images/a.img", "DELETE /api/images/a.img"} {
 		m, u, _ := strings.Cut(p, " ")
 		c, _ := call(m, u, nil, "")
 		want(p+" without login", c, 401)
@@ -196,10 +198,120 @@ func TestAll(t *testing.T) {
 	c, _ = call("POST", "/agent/poll", []Disk{disk}, token)
 	want("poll after done", c, 410)
 
+	_, a = call("GET", "/api/download/1/malum.img.gz", nil, "")
+	if a["raw"] != "macos" {
+		t.Fatal(a)
+	}
+	c, _ = call("GET", "/api/download/1/..%2Fsecret", nil, "")
+	want("download outside", c, 404)
+
+	// Backups. begin gets the Pi to where it sends, send is what it sends, broken off if sum is empty.
+	begin := func(file string) string {
+		t.Helper()
+		c, a := call("POST", "/api/backup", nil, "")
+		want("backup "+a["raw"].(string), c, 200)
+		line, _ := fetch(t, tftp, "cmdline.txt")
+		_, token, _ := strings.Cut(strings.TrimSpace(string(line)), "flash.token=")
+		call("POST", "/agent/poll", []Disk{disk}, token)
+		c, _ = call("POST", "/agent/backup", []byte("early"), token)
+		want("backup before confirmation", c, 410)
+		start := map[string]any{"name": disk.Name, "kind": disk.Kind, "model": disk.Model, "size": disk.Size, "file": file}
+		c, a = call("POST", "/api/start", start, "")
+		want("start backup "+a["raw"].(string), c, 200)
+		_, a = call("POST", "/agent/poll", []Disk{disk}, token)
+		if a["cmd"] != "backup" || a["target"] != "nvme0n1" {
+			t.Fatal(a)
+		}
+		c, _ = call("GET", "/agent/image", nil, token)
+		want("image for a backup", c, 410)
+		return token
+	}
+	send := func(token, sum string, broken bool) (int, string) {
+		pr, pw := io.Pipe()
+		r, _ := http.NewRequest("POST", web.URL+"/agent/backup", pr)
+		r.Header.Set("X-Flash-Token", token)
+		r.Trailer = http.Header{"X-Flash-Sha256": nil}
+		go func() {
+			pw.Write([]byte("backup"))
+			r.Trailer.Set("X-Flash-Sha256", sum)
+			if broken {
+				pw.CloseWithError(errors.New("broken"))
+			}
+			pw.Close()
+		}()
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			return 0, ""
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	files := func() string {
+		all, _ := os.ReadDir(s.images)
+		names := []string{}
+		for _, f := range all {
+			names = append(names, f.Name())
+		}
+		return strings.Join(names, ",")
+	}
+	good := fmt.Sprintf("%x", sha256.Sum256([]byte("backup")))
+	token = begin("Mein Backup")
+	c, text := send(token, "00", false)
+	if c != 500 || !strings.Contains(text, "Prüfsumme") {
+		t.Fatal(c, text)
+	}
+	call("POST", "/agent/status", map[string]any{"phase": "error", "error": "broken pipe"}, token)
+	if j := s.jobs.snapshot(); j.Phase != "error" || !strings.Contains(j.Error, "Prüfsumme") {
+		t.Fatal(j)
+	}
+	token = begin("Mein Backup")
+	send(token, good, true)
+	call("POST", "/agent/status", map[string]any{"phase": "done"}, token)
+	if j := s.jobs.snapshot(); j.Phase == "done" {
+		t.Fatal("the Pi alone can't say that a backup is done")
+	}
+	call("POST", "/agent/status", map[string]any{"phase": "error", "error": "Lesefehler"}, token)
+	for range 100 {
+		if files() == "pi os.img" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if j := s.jobs.snapshot(); j.Error != "Lesefehler" || files() != "pi os.img" {
+		t.Fatal(j, files())
+	}
+	s.minFree = 1 << 62
+	token = begin("Mein Backup")
+	if c, text = send(token, good, false); c != 500 || !strings.Contains(text, "zu wenig Platz") || files() != "pi os.img" {
+		t.Fatal(c, text, files())
+	}
+	call("POST", "/agent/status", map[string]any{"phase": "error"}, token)
+	s.minFree = 0
+	token = begin("Mein Backup")
+	call("POST", "/api/cancel", nil, "")
+	if c, _ = send(token, good, false); c != 410 {
+		t.Fatal("backup after cancel", c)
+	}
+	token = begin("Mein Backup.img.gz")
+	c, text = send(token, good, false)
+	want("backup "+text, c, 200)
+	if b, _ := os.ReadFile(filepath.Join(s.images, "Mein Backup.img.gz")); string(b) != "backup" || s.jobs.snapshot().Phase != "done" {
+		t.Fatal(string(b), s.jobs.snapshot())
+	}
+	call("POST", "/api/backup", nil, "")
+	for file, code := range map[string]int{"Mein Backup": 409, "../x": 400, "": 400} {
+		c, _ = call("POST", "/api/start", map[string]any{"name": disk.Name, "file": file}, "")
+		want("name "+file, c, code)
+	}
+	call("POST", "/api/cancel", nil, "")
+
 	call("POST", "/api/arm", map[string]string{"ID": "0/pi os.img"}, "")
 	c, _ = call("DELETE", "/api/images/pi%20os.img", nil, "")
 	want("delete in use", c, 409)
+	s.jobs.mu.Lock()
 	s.jobs.now = func() time.Time { return time.Now().Add(31 * time.Minute) }
+	s.jobs.mu.Unlock()
 	if _, e := fetch(t, tftp, "cmdline.txt"); e != "error" {
 		t.Fatal("expired job")
 	}

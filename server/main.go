@@ -1,4 +1,4 @@
-// Pi-Flash-Server: boots a Raspberry Pi 5 over the network and writes an image to its SSD, SD card or USB drive.
+// Pi-Flash-Server: boots a Raspberry Pi 5 over the network and writes an image to its SSD, SD card or USB drive, or saves one.
 package main
 
 import (
@@ -41,6 +41,7 @@ type server struct {
 	extra    []string // read-only image folders
 	password string   // salt$hash
 	port     string
+	minFree  int64 // a backup stops before the server's disk is fuller than this
 	mu       sync.Mutex
 	sessions map[string]time.Time
 }
@@ -218,7 +219,7 @@ func (s *server) handler() http.Handler {
 	}
 	user("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		j := s.jobs.snapshot()
-		out := map[string]any{"images": s.list(), "job": j, "now": time.Now()}
+		out := map[string]any{"images": s.list(), "free": free(s.images), "job": j, "now": time.Now()}
 		if j != nil {
 			out["lost"] = j.Phase != "armed" && j.open() && time.Since(j.seen) > 25*time.Second
 			out["open"] = j.open()
@@ -242,16 +243,49 @@ func (s *server) handler() http.Handler {
 		e, path, ok := s.find(in.ID)
 		if !ok {
 			refuse(w, 404, "Dieses Image gibt es nicht mehr")
-		} else if err := s.jobs.arm(e.Name, path); err != nil {
+		} else if err := s.jobs.arm("flash", e.Name, path); err != nil {
 			refuse(w, 409, err.Error())
 		} else {
 			answer(w, 200, map[string]bool{"ok": true})
 		}
 	})
+	user("POST /api/backup", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.jobs.arm("backup", "", ""); err != nil {
+			refuse(w, 409, err.Error())
+			return
+		}
+		answer(w, 200, map[string]bool{"ok": true})
+	})
+	user("GET /api/download/{id...}", func(w http.ResponseWriter, r *http.Request) {
+		e, path, ok := s.find(r.PathValue("id"))
+		f, err := os.Open(path)
+		if !ok || err != nil {
+			refuse(w, 404, "Dieses Image gibt es nicht mehr")
+			return
+		}
+		defer f.Close()
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+e.Name+`"`)
+		http.ServeContent(w, r, "", e.Time, f)
+	})
 	user("POST /api/start", func(w http.ResponseWriter, r *http.Request) {
-		var in Disk
+		var in struct {
+			Disk
+			File string `json:"file"`
+		}
 		_ = body(r, &in)
-		if err := s.jobs.start(in); err != nil {
+		if j := s.jobs.snapshot(); j != nil && j.Kind == "backup" {
+			in.File = strings.TrimSuffix(strings.TrimSpace(in.File), ".img.gz") + ".img.gz"
+			if !imageName.MatchString(in.File) {
+				refuse(w, 400, "Der Name darf nur einfache Buchstaben, Ziffern, Leerzeichen und . _ - + ( ) enthalten")
+				return
+			}
+			if _, err := os.Stat(filepath.Join(s.images, in.File)); err == nil {
+				refuse(w, 409, "Ein Image mit diesem Namen gibt es schon")
+				return
+			}
+		}
+		if err := s.jobs.start(in.Disk, in.File); err != nil {
 			refuse(w, 409, err.Error())
 			return
 		}
@@ -285,6 +319,7 @@ func (s *server) handler() http.Handler {
 		}
 		answer(w, 200, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /agent/backup", s.receive)
 	mux.HandleFunc("GET /agent/image", func(w http.ResponseWriter, r *http.Request) {
 		f, name, err := s.jobs.image(r.Header.Get("X-Flash-Token"))
 		if err != nil {
@@ -330,7 +365,7 @@ func main() {
 		log.Fatal("Kein Passwort gesetzt, bitte setup.sh benutzen")
 	}
 	s := &server{jobs: Jobs{now: time.Now}, boot: *boot, images: filepath.Join(*data, "images"), password: string(hash),
-		port: *port, sessions: map[string]time.Time{}}
+		port: *port, minFree: 1 << 30, sessions: map[string]time.Time{}}
 	for _, d := range strings.Split(*extra, ":") {
 		if d != "" {
 			s.extra = append(s.extra, d)

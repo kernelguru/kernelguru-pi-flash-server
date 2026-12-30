@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -27,12 +28,12 @@ type progress func(phase string, done, total int64)
 // counter counts the bytes that came over the network, for the progress bar and to notice a cut-off download.
 type counter struct {
 	r io.Reader
-	n int64
+	n atomic.Int64
 }
 
 func (c *counter) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
-	c.n += int64(n)
+	c.n.Add(int64(n))
 	return n, err
 }
 
@@ -147,7 +148,7 @@ func flash(path, name string, body io.Reader, size int64, report progress) (int6
 				}
 			}
 			total += int64(p.n)
-			report("writing", net.n, size)
+			report("writing", net.n.Load(), size)
 		}
 		if p.err == io.EOF || p.err == io.ErrUnexpectedEOF && !strings.HasSuffix(name, ".gz") {
 			break
@@ -168,8 +169,8 @@ func flash(path, name string, body io.Reader, size int64, report progress) (int6
 	if _, err := io.Copy(io.Discard, net); err != nil {
 		return 0, fmt.Errorf("Übertragung abgebrochen: %w", err)
 	}
-	if size >= 0 && net.n != size {
-		return 0, fmt.Errorf("Übertragung unvollständig: %d von %d Bytes", net.n, size)
+	if size >= 0 && net.n.Load() != size {
+		return 0, fmt.Errorf("Übertragung unvollständig: %d von %d Bytes", net.n.Load(), size)
 	}
 	if total == 0 {
 		return 0, errors.New("das Image ist leer")

@@ -42,29 +42,34 @@ phase() { # wait for one of the phases
 jq -n --arg p "$GUI_PASSWORD" '{Password:$p}' | api -d @- "$base/api/login" >/dev/null
 
 if curl -fsS -m 5 "tftp://127.0.0.1/kernel_2712.img" -o /dev/null; then echo "TFTP ohne Auftrag"; exit 1; fi
-run() { # image, expected last phase
-  echo "== $1 -> $2"
-  api -d "{\"ID\":\"1/$1\"}" "$base/api/arm" >/dev/null
+boot() { # disk file: starts the emulator with an open job
   for f in config.txt initramfs.gz kernel_2712.img; do curl -fsS "tftp://127.0.0.1/1a2b3c4d/$f" -o "$work/got"; cmp "$work/got" "$work/pi/$f"; done
   line="$(curl -fsS "tftp://127.0.0.1/1a2b3c4d/cmdline.txt")"
   line="${line/ttyAMA10,115200/ttyAMA0}"; line="${line/127.0.0.1/10.0.2.2}"; line="${line/console=tty1/}"
-  head -c 700M /dev/zero | tr '\0' '\252' > "$work/ssd"   # something else was on it
   : > "$work/serial"
   timeout 900 qemu-system-aarch64 -M virt -cpu cortex-a76 -smp 4 -m 1024 -display none -monitor none -no-reboot \
     -serial "file:$work/serial" -kernel "$(echo "$work"/deb/boot/vmlinuz-*)" -initrd "$work/test/initramfs.gz" -append "$line" \
     -netdev user,id=n -device virtio-net-pci,netdev=n,romfile= \
-    -drive "file=$work/ssd,format=raw,if=none,id=d" -device nvme,drive=d,serial=test-ssd </dev/null & vm=$!
+    -drive "file=$1,format=raw,if=none,id=d" -device nvme,drive=d,serial=test-ssd </dev/null & vm=$!
   phase 240 ready
-  api "$base/api/state" | jq -c .job.disks
-  disk="$(api "$base/api/state" | jq -c '.job.disks[0]')"
+  disk="$(api "$base/api/state" | jq -c '.job.disks[0]')"; echo "$disk"
   [ "$(jq -r .name <<<"$disk")" = nvme0n1 ]
+}
+finished() { # after a job that worked
+  wait $vm   # the restart ends the emulator
+  if curl -fsS -m 5 "tftp://127.0.0.1/config.txt" -o /dev/null 2>&1; then echo "bootet nach dem Auftrag wieder von hier"; exit 1; fi
+}
+run() { # image, expected last phase
+  echo "== $1 -> $2"
+  api -d "{\"ID\":\"1/$1\"}" "$base/api/arm" >/dev/null
+  head -c 700M /dev/zero | tr '\0' '\252' > "$work/ssd"   # something else was on it
+  boot "$work/ssd"
   api -d "$disk" "$base/api/start" >/dev/null
   phase 600 "$2"
   if [ "$2" = done ]; then
-    wait $vm   # the restart ends the emulator
+    finished
     cmp "$work/raw" <(head -c "$(stat -c %s "$work/raw")" "$work/ssd")
     [ "$(tail -c 1M "$work/ssd" | tr -d '\0' | wc -c)" = 0 ]
-    if curl -fsS -m 5 "tftp://127.0.0.1/config.txt" -o /dev/null 2>&1; then echo "bootet nach dem Schreiben wieder von hier"; exit 1; fi
   else
     job error; api -d '{}' "$base/api/cancel" >/dev/null; wait $vm
   fi
@@ -72,6 +77,36 @@ run() { # image, expected last phase
 run gross.img.gz done
 run klein.img.xz done
 run kaputt.img.gz error
+
+echo "== Backup"
+truncate -s 2G "$work/voll"; sgdisk -n1:2048:+64M -n2:0:+200M -c2:daten "$work/voll" >/dev/null
+dd if="$work/raw" of="$work/voll" bs=1M seek=70 count=150 conv=notrunc status=none
+sha256sum "$work/voll" > "$work/voll.sum"
+api -d '{}' "$base/api/backup" >/dev/null
+boot "$work/voll"
+api -d "$(jq -c '.file="Mein Backup"' <<<"$disk")" "$base/api/start" >/dev/null
+phase 600 done; finished
+sha256sum -c "$work/voll.sum"   # nothing was written to it
+api "$base/api/download/0/Mein%20Backup.img.gz" -o "$work/backup.gz"
+gzip -dc "$work/backup.gz" > "$work/backup"; ls -l "$work/backup.gz" "$work/backup"
+sgdisk -v "$work/backup" | tee "$work/check"; grep -q "No problems found" "$work/check"
+
+echo "== Backup auf ein kleineres Laufwerk"
+api -d '{"ID":"0/Mein Backup.img.gz"}' "$base/api/arm" >/dev/null
+truncate -s 400M "$work/klein"; boot "$work/klein"
+api -d "$disk" "$base/api/start" >/dev/null
+phase 600 done; finished
+for n in 1 2; do
+  read -r from to < <(sgdisk -i $n "$work/voll" | awk '/^First/{a=$3}/^Last/{print a, $3}')
+  cmp <(dd if="$work/voll" bs=512 skip="$from" count=$((to-from+1)) status=none) <(dd if="$work/klein" bs=512 skip="$from" count=$((to-from+1)) status=none)
+done
+
+echo "== Backup abbrechen"
+api -d '{}' "$base/api/backup" >/dev/null
+boot "$work/ssd"
+api -d "$(jq -c '.file="halb"' <<<"$disk")" "$base/api/start" >/dev/null
+phase 60 "reading done"; api -d '{}' "$base/api/cancel" >/dev/null; wait $vm
+if [ "$p" = reading ]; then sleep 2; [ -z "$(docker exec pi-flash-server ls -A /data/images | grep -v '^Mein Backup' || true)" ]; fi
 
 echo "== Kernel des Pi 5 mit unserem Mini-Linux"
 timeout -k 2 60 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a76 -m 1024 -display none -monitor none -serial "file:$work/pi5" \

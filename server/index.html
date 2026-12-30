@@ -11,7 +11,7 @@ button{font:inherit;font-weight:600;border:1px solid var(--line);border-radius:1
 button.main{background:var(--main);border-color:var(--main);color:light-dark(#fff,#08213d)}button.bad{background:var(--bad);border-color:var(--bad);color:light-dark(#fff,#3a0b08)}
 button:disabled{opacity:.45;cursor:default}input{font:inherit;width:100%;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text)}
 .item{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid var(--line)}.item:first-of-type{border-top:0}
-.item b{display:block;overflow-wrap:anywhere}.soft{color:var(--soft);font-size:.9rem}.row{display:flex;gap:8px;flex-wrap:wrap}.err{color:var(--bad)}.ok{color:var(--good)}
+.file{display:block}.file .row{margin-top:10px}.item b{display:block;overflow-wrap:anywhere}.soft{color:var(--soft);font-size:.9rem}.row{display:flex;gap:8px;flex-wrap:wrap}.err{color:var(--bad)}.ok{color:var(--good)}
 progress{width:100%;height:14px;accent-color:var(--main)}code{background:var(--bg);padding:2px 6px;border-radius:6px;overflow-wrap:anywhere}
 dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--text);max-width:440px;padding:22px}dialog::backdrop{background:#0008}[hidden]{display:none!important}
 </style></head><body><main>
@@ -22,50 +22,60 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 <p class="err" id="err" role="alert"></p>
 <section id="job" aria-live="polite"></section>
 <section><h2>Images</h2><div id="images"></div>
-<div class="row" style="margin-top:14px"><button id="pick">Image hochladen</button><input id="file" type="file" hidden></div>
+<p class="soft" id="free"></p><div class="row"><button id="pick">Image hochladen</button><input id="file" type="file" hidden></div>
 <div id="up" hidden><p class="soft" id="uptext"></p><progress id="upbar" max="1"></progress></div></section>
+<section><h2>Backup</h2><p class="soft">Speichert ein Laufwerk des Pi als Image in der Liste oben. Vom Laufwerk wird nur gelesen. Der Pi muss dafür neu starten.</p>
+<div class="row"><button id="backup">Backup erstellen</button></div></section>
 <section><h2>Pi einmalig einrichten</h2><p class="soft">Auf dem Pi unter Raspberry Pi OS ausführen. Danach fragt er bei jedem Start zuerst diesen Server und startet ohne Auftrag normal weiter.</p>
 <p><code id="setup"></code></p></section>
 </div>
 <dialog id="ask"><h2>Laufwerk komplett löschen?</h2><p id="asktext"></p><div class="row"><button id="no" autofocus>Abbrechen</button><button id="yes" class="bad">Löschen und schreiben</button></div></dialog>
+<dialog id="save"><form id="saveform"><h2>Backup erstellen</h2><p id="savetext"></p><label class="soft" for="name">Name des Backups</label><input id="name" autocomplete="off" maxlength="120" required>
+<p class="soft">Darin steckt alles vom Laufwerk, auch gespeicherte Passwörter und Schlüssel.</p>
+<div class="row"><button type="button" id="saveno">Abbrechen</button><button class="main">Backup starten</button></div></form></dialog>
 </main><script>
 const $=i=>document.getElementById(i),gb=n=>n>=1e9?(n/1e9).toFixed(1).replace('.',',')+' GB':Math.max(1,Math.round(n/1e6))+' MB'
 const el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e}
-let state,last='',choice
+const BUSY=['starting','writing','reading','syncing','verifying'];let state,last='',choice
 $('setup').textContent=`curl -s ${location.origin}/pi-setup.sh -o pi-setup.sh && sudo bash pi-setup.sh`
 async function api(method,path,data){const r=await fetch(path,{method,headers:{'X-Flash':'1'},body:data===undefined?undefined:JSON.stringify(data)})
  const j=await r.json().catch(()=>({}));if(r.status===401){$('app').hidden=true;$('login').hidden=false}if(!r.ok)throw Error(j.error||'Fehler '+r.status);return j}
 async function act(f){$('err').textContent='';try{await f()}catch(e){$('err').textContent=e.message}load()}
 const button=(text,cls,f)=>el('button',{textContent:text,className:cls,onclick:()=>act(f)})
-function drawJob(){const j=state.job,box=$('job'),out=[]
+function drawJob(){const j=state.job,save=j?.kind==='backup',box=$('job'),out=[]
  const add=(...x)=>out.push(...x),p=(t,c='')=>el('p',{textContent:t,className:c}),head=t=>el('h2',{textContent:t})
  const cancel=t=>button(t||'Abbrechen','',()=>api('POST','/api/cancel',{}))
  const bar=(v,m)=>el('progress',m?{value:v,max:m}:{})
- if(!j)add(head('Kein Auftrag'),p('Wähle unten ein Image und tippe auf „Flashen“.','soft'))
- else if(j.phase==='armed')add(head('Bereit für den Pi'),p(j.image),p('Starte jetzt den Pi neu, mit LAN-Kabel. Der Auftrag gilt 30 Minuten.'),cancel())
+ if(!j)add(head('Kein Auftrag'),p('Wähle unten ein Image und tippe auf „Flashen“, oder erstelle ein Backup.','soft'))
+ else if(j.phase==='armed')add(head('Bereit für den Pi'),p(save?'Backup':j.image),p('Starte jetzt den Pi neu, mit LAN-Kabel. Der Auftrag gilt 30 Minuten.'),cancel())
  else if(j.phase==='booting')add(head('Der Pi startet'),p('Mini-Linux wird geladen ('+j.pi+').'),bar(),cancel())
- else if(j.phase==='ready'||j.phase==='error'){add(head(j.phase==='error'?'Das hat nicht geklappt':'Wohin soll geschrieben werden?'))
-  if(j.error)add(p(j.error,'err'));add(p(j.image,'soft'))
+ else if(j.phase==='ready'||j.phase==='error'){add(head(j.phase==='error'?'Das hat nicht geklappt':save?'Welches Laufwerk soll gesichert werden?':'Wohin soll geschrieben werden?'))
+  if(j.error)add(p(j.error,'err'));if(!save)add(p(j.image,'soft'))
   if(!j.disks?.length)add(p('Der Pi meldet noch kein Laufwerk.'))
   for(const d of j.disks||[])add(el('div',{className:'item'},el('div',{},el('b',{textContent:d.kind+' · '+gb(d.size)}),el('span',{className:'soft',textContent:(d.model||'ohne Namen')+' · '+d.name})),
-   el('button',{textContent:'Auswählen',className:'main',onclick:()=>{choice=d;$('asktext').textContent=`${d.kind} „${d.model||d.name}“ (${gb(d.size)}): Alle Daten darauf gehen verloren. Geschrieben wird ${j.image}.`;$('ask').showModal()}})))
+   el('button',{textContent:'Auswählen',className:'main',onclick:()=>{choice=d;if(save)return askName(d);$('asktext').textContent=`${d.kind} „${d.model||d.name}“ (${gb(d.size)}): Alle Daten darauf gehen verloren. Geschrieben wird ${j.image}.`;$('ask').showModal()}})))
   add(cancel('Abbrechen und Pi normal starten'))}
- else if(['starting','writing','syncing','verifying'].includes(j.phase)){const t={starting:'Startet …',writing:'Schreibt',syncing:'Schreibt die letzten Daten',verifying:'Kontrolliert'}[j.phase]
-  add(head(t+(j.total?' · '+Math.floor(100*j.done/j.total)+' %':'')),p(j.image+' auf '+j.target,'soft'),bar(j.done,j.total))
-  const s=(Date.parse(state.now)-Date.parse(j.began))/1000;add(p(Math.floor(s/60)+' min '+Math.floor(s%60)+' s','soft'),p('Bitte den Pi nicht ausschalten.'))}
+ else if(BUSY.includes(j.phase)){const t={starting:'Startet …',writing:'Schreibt',reading:'Sichert',syncing:save?'Speichert die letzten Daten':'Schreibt die letzten Daten',verifying:'Kontrolliert'}[j.phase]
+  add(head(t+(j.total?' · '+Math.floor(100*j.done/j.total)+' %':'')),p(save?j.target+' als '+j.image:j.image+' auf '+j.target,'soft'),bar(j.done,j.total))
+  const s=(Date.parse(state.now)-Date.parse(j.began))/1000;add(p(Math.floor(s/60)+' min '+Math.floor(s%60)+' s','soft'),p('Bitte den Pi nicht ausschalten.'));if(save)add(cancel())}
+ else if(j.phase==='done'&&save)add(el('h2',{textContent:'Backup fertig',className:'ok'}),p(j.image+' liegt in der Liste, die Prüfsumme stimmt. Der Pi startet neu.'))
  else if(j.phase==='done')add(el('h2',{textContent:'Fertig',className:'ok'}),p(j.image+' steht auf '+j.target+' und wurde vollständig geprüft. Der Pi startet neu.'))
  else add(head(j.phase==='expired'?'Auftrag abgelaufen':'Abgebrochen'),p('Der Pi startet beim nächsten Mal wieder normal.','soft'))
  if(state.lost)add(p('Der Pi hat sich seit über 25 Sekunden nicht gemeldet. Ist er noch an und verbunden?','err'))
  box.replaceChildren(...out)}
-function drawImages(){const busy=state.job&&['starting','writing','syncing','verifying'].includes(state.job.phase)
+function drawImages(){const busy=!!state.job&&BUSY.includes(state.job.phase);$('backup').disabled=busy;$('free').textContent='Frei auf dem Server: '+gb(state.free)
  $('images').replaceChildren(...(state.images.length?state.images.map(i=>{const f=button('Flashen','main',()=>api('POST','/api/arm',{ID:i.id}));f.disabled=busy
-  const r=el('div',{className:'row'},f);if(!i.fixed)r.append(button('Löschen','',async()=>{if(confirm(i.name+' löschen?'))await api('DELETE','/api/images/'+encodeURIComponent(i.name))}))
-  return el('div',{className:'item'},el('div',{},el('b',{textContent:i.name}),el('span',{className:'soft',textContent:gb(i.size)+' · '+new Date(i.time).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})})),r)})
+  const r=el('div',{className:'row'},f,button('Laden','',()=>{location.href='/api/download/'+i.id.split('/').map(encodeURIComponent).join('/')}));if(!i.fixed)r.append(button('Löschen','',async()=>{if(confirm(i.name+' löschen?'))await api('DELETE','/api/images/'+encodeURIComponent(i.name))}))
+  return el('div',{className:'item file'},el('div',{},el('b',{textContent:i.name}),el('span',{className:'soft',textContent:gb(i.size)+' · '+new Date(i.time).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})})),r)})
   :[el('p',{className:'soft',textContent:'Noch keine Images da.'})]))}
 async function load(){try{state=await api('GET','/api/state');$('login').hidden=true;$('app').hidden=false
- const a=JSON.stringify([state.job,state.lost,state.job&&state.job.phase==='writing'?state.now:0]);if(a!==last){last=a;drawJob()}
- const b=JSON.stringify([state.images,state.job?.phase]);if(b!==load.b){load.b=b;drawImages()}}catch(e){if(!$('app').hidden)$('err').textContent='Server nicht erreichbar'}}
+ const a=JSON.stringify([state.job,state.lost,state.job&&['writing','reading'].includes(state.job.phase)?state.now:0]);if(a!==last){last=a;drawJob()}
+ const b=JSON.stringify([state.images,state.job?.phase,gb(state.free)]);if(b!==load.b){load.b=b;drawImages()}}catch(e){if(!$('app').hidden)$('err').textContent='Server nicht erreichbar'}}
 $('loginform').onsubmit=async e=>{e.preventDefault();$('loginerr').textContent='';try{await api('POST','/api/login',{Password:$('pw').value});$('pw').value='';load()}catch(x){$('loginerr').textContent=x.message}}
+function askName(d){const n=new Date(),z=x=>String(x).padStart(2,'0');$('savetext').textContent=`${d.kind} „${d.model||d.name}“ (${gb(d.size)}). Frei auf dem Server: ${gb(state.free)}.`
+ $('name').value=`Backup ${n.getFullYear()}-${z(n.getMonth()+1)}-${z(n.getDate())} ${z(n.getHours())}-${z(n.getMinutes())}`;$('save').showModal()}
+$('backup').onclick=()=>act(()=>api('POST','/api/backup',{}));$('saveno').onclick=()=>$('save').close()
+$('saveform').onsubmit=e=>{e.preventDefault();$('save').close();act(()=>api('POST','/api/start',{...choice,file:$('name').value}))}
 $('no').onclick=()=>$('ask').close();$('yes').onclick=()=>{$('ask').close();act(()=>api('POST','/api/start',choice))}
 $('pick').onclick=()=>$('file').click()
 $('file').onchange=()=>{const f=$('file').files[0];if(!f)return;$('file').value='';$('err').textContent='';const x=new XMLHttpRequest();x.open('PUT','/api/images/'+encodeURIComponent(f.name));x.setRequestHeader('X-Flash','1')

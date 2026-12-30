@@ -1,12 +1,24 @@
 # Pi-Flash-Server
 
-Schreibt Images übers Netzwerk auf SSD, SD-Karte oder USB-Laufwerk eines Raspberry Pi 5 (auch 500 und CM5), ohne dass du
-etwas umstecken musst. Bedient wird er im Browser.
+Schreibt Images übers Netzwerk auf SSD, SD-Karte oder USB-Laufwerk eines Raspberry Pi 5 (auch 500 und CM5) und sichert
+Laufwerke als Image, ohne dass du etwas umstecken musst. Bedient wird er im Browser.
 
 1. Image wählen und auf *Flashen* tippen.
 2. Pi neu starten. Er lädt ein kleines Linux in den Arbeitsspeicher.
 3. Ziellaufwerk auswählen und das Löschen bestätigen.
 4. Der Pi schreibt, liest alles zur Kontrolle zurück und startet neu.
+
+## Backup
+
+Auf *Backup erstellen* tippen, den Pi neu starten, Laufwerk auswählen und einen Namen vergeben. Der Pi liest das Laufwerk,
+komprimiert und schickt es an den Server. Das fertige `.img.gz` steht in der Liste, lässt sich laden und wieder flashen.
+
+- Vom Laufwerk wird nur gelesen. Ein Backup erscheint erst in der Liste, wenn es vollständig ist und die Prüfsumme stimmt.
+- Freier Platz hinter der letzten Partition fehlt im Image. Freier Platz innerhalb der Partitionen ist dabei, und damit
+  auch Reste gelöschter Dateien. Ohne erkennbare Partitionstabelle wird das ganze Laufwerk gesichert.
+- Zurückspielen geht auf jedes Laufwerk, das mindestens so groß ist wie das entpackte Image.
+- Sind auf dem Server weniger als 1 GiB frei, bricht das Backup ab.
+- Im Image steckt alles, auch Passwörter und Schlüssel, und es ist nicht verschlüsselt.
 
 Ohne Auftrag bietet der Server nichts an, und der Pi startet normal von seinen eigenen Laufwerken.
 

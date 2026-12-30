@@ -26,7 +26,7 @@ type Disk struct {
 }
 
 type command struct {
-	Cmd    string `json:"cmd"` // wait, flash or reboot
+	Cmd    string `json:"cmd"` // wait, flash, backup or reboot
 	Target string `json:"target"`
 	Image  string `json:"image"`
 }
@@ -173,13 +173,15 @@ func (a *agent) run(sys, dev string) {
 		switch c.Cmd {
 		case "reboot":
 			return
-		case "flash":
+		case "flash", "backup":
 			known := false
 			for _, d := range found {
 				known = known || d.Name == c.Target
 			}
 			err := fmt.Errorf("Laufwerk %s gibt es nicht", c.Target)
-			if known {
+			if known && c.Cmd == "backup" {
+				err = a.backup(c, dev)
+			} else if known {
 				err = a.flash(c, dev)
 			}
 			s := status{Phase: "done"}

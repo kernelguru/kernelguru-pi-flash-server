@@ -18,10 +18,11 @@ type Disk struct {
 	Size  int64  `json:"size"`
 }
 
-// Job is one image for one Pi. There is at most one at a time, and only while it is open does the Pi get anything over TFTP.
+// Job is one image for one Pi, or a backup from it. There is at most one at a time, and only while it is open does the Pi get anything over TFTP.
 type Job struct {
+	Kind   string    `json:"kind"` // flash or backup
 	Image  string    `json:"image"`
-	Phase  string    `json:"phase"` // armed, booting, ready, starting, writing, syncing, verifying, done, error, cancelled, expired
+	Phase  string    `json:"phase"` // armed, booting, ready, starting, writing or reading, syncing, verifying, done, error, cancelled, expired
 	Pi     string    `json:"pi"`
 	Disks  []Disk    `json:"disks"`
 	Target string    `json:"target"`
@@ -31,6 +32,7 @@ type Job struct {
 	Began  time.Time `json:"began"`
 	path   string
 	token  string
+	fault  string // why the server refused a backup; the Pi may only see a broken connection
 	seen   time.Time
 }
 
@@ -43,7 +45,7 @@ type Jobs struct {
 const armedFor = 30 * time.Minute
 
 var (
-	errBusy   = errors.New("Es läuft gerade ein Schreibvorgang")
+	errBusy   = errors.New("Es läuft gerade ein anderer Auftrag")
 	errNoJob  = errors.New("Es gibt keinen offenen Auftrag")
 	errTarget = errors.New("Dieses Laufwerk gibt es am Pi nicht (mehr) oder es hat sich geändert")
 	sdPart    = regexp.MustCompile(`^[a-z0-9]+$`)
@@ -59,7 +61,7 @@ func (j *Job) open() bool {
 
 func (j *Job) busy() bool {
 	switch j.Phase {
-	case "starting", "writing", "syncing", "verifying":
+	case "starting", "writing", "reading", "syncing", "verifying":
 		return true
 	}
 	return false
@@ -88,13 +90,13 @@ func (s *Jobs) snapshot() *Job {
 	return &c
 }
 
-func (s *Jobs) arm(image, path string) error {
+func (s *Jobs) arm(kind, image, path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.current(); j != nil && j.busy() && s.now().Sub(j.seen) < time.Minute {
 		return errBusy
 	}
-	s.job = &Job{Image: image, path: path, Phase: "armed", token: rand.Text() + rand.Text(), seen: s.now(), Began: s.now()}
+	s.job = &Job{Kind: kind, Image: image, path: path, Phase: "armed", token: rand.Text() + rand.Text(), seen: s.now(), Began: s.now()}
 	return nil
 }
 
@@ -142,7 +144,7 @@ func (s *Jobs) poll(token string, disks []Disk) (cmd map[string]string, ok bool)
 	j.Disks = disks
 	switch j.Phase {
 	case "starting":
-		return map[string]string{"cmd": "flash", "target": j.Target, "image": j.Image}, true
+		return map[string]string{"cmd": j.Kind, "target": j.Target, "image": j.Image}, true
 	case "error":
 	default:
 		j.Phase = "ready"
@@ -150,7 +152,8 @@ func (s *Jobs) poll(token string, disks []Disk) (cmd map[string]string, ok bool)
 	return map[string]string{"cmd": "wait"}, true
 }
 
-func (s *Jobs) start(want Disk) error {
+// start gets the name of the new file for a backup.
+func (s *Jobs) start(want Disk, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.current()
@@ -162,7 +165,10 @@ func (s *Jobs) start(want Disk) error {
 	}
 	for _, d := range j.Disks {
 		if d == want && sdPart.MatchString(d.Name) { // name, model and size as the user saw and confirmed them
-			j.Target, j.Phase, j.Error, j.Done, j.Total, j.Began = d.Name, "starting", "", 0, 0, s.now()
+			j.Target, j.Phase, j.Error, j.fault, j.Done, j.Total, j.Began = d.Name, "starting", "", "", 0, 0, s.now()
+			if j.Kind == "backup" {
+				j.Image = name
+			}
 			return nil
 		}
 	}
@@ -176,8 +182,14 @@ func (s *Jobs) status(token, phase string, done, total int64, text string) bool 
 	if j == nil {
 		return false
 	}
+	if phase == "error" && j.fault != "" {
+		text = j.fault
+	}
+	if phase == "done" && j.Kind == "backup" { // only the server knows that, see finish
+		return true
+	}
 	switch phase {
-	case "writing", "syncing", "verifying", "done", "error":
+	case "writing", "reading", "syncing", "verifying", "done", "error":
 		j.Phase, j.Done, j.Total, j.Error = phase, done, total, text
 	}
 	return true
@@ -187,11 +199,52 @@ func (s *Jobs) image(token string) (*os.File, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.agent(token)
-	if j == nil || j.Phase != "starting" {
+	if j == nil || j.Kind != "flash" || j.Phase != "starting" {
 		return nil, "", errNoJob
 	}
 	f, err := os.Open(j.path)
 	return f, j.Image, err
+}
+
+// backup returns the file name if the Pi with this token may send one now.
+func (s *Jobs) backup(token string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.agent(token)
+	if j == nil || j.Kind != "backup" || j.Phase != "starting" {
+		return "", false
+	}
+	j.Phase = "reading"
+	return j.Image, true
+}
+
+func (s *Jobs) alive(token string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agent(token) != nil
+}
+
+// finish ends a backup. store runs only if nobody has cancelled the job.
+func (s *Jobs) finish(token string, store func() (string, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.agent(token)
+	if j == nil {
+		return errNoJob
+	}
+	name, err := store()
+	if err == nil {
+		j.Phase, j.Image, j.Error = "done", name, ""
+	}
+	return err
+}
+
+func (s *Jobs) blame(token, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.agent(token); j != nil {
+		j.fault = text
+	}
 }
 
 func cmdline(url, token string) string {
