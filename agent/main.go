@@ -23,6 +23,7 @@ type Disk struct {
 	Kind  string `json:"kind"`
 	Model string `json:"model"`
 	Size  int64  `json:"size"`
+	Start bool   `json:"start"` // the Pi could start from it
 }
 
 type command struct {
@@ -38,6 +39,7 @@ type agent struct {
 	last       time.Time
 	phase      string
 	boot       Boot
+	known      map[Disk]bool
 }
 
 var errGone = errors.New("der Auftrag ist beendet")
@@ -47,6 +49,20 @@ func say(format string, args ...any) { fmt.Printf("[flash] "+format+"\r\n", args
 func trim(path string) string {
 	b, _ := os.ReadFile(path)
 	return strings.TrimSpace(string(b))
+}
+
+// look adds to each disk whether it can be started. It reads a disk only once, when it shows up.
+func (a *agent) look(list []Disk, sys, dev string) []Disk {
+	now := map[Disk]bool{}
+	for i, d := range list {
+		start, seen := a.known[d]
+		if !seen {
+			start = startable(sys, dev, d.Name)
+		}
+		now[d], list[i].Start = start, start
+	}
+	a.known = now
+	return list
 }
 
 func disks(sys string) []Disk {
@@ -80,7 +96,7 @@ func disks(sys string) []Disk {
 		if v := trim(d + "/device/vendor"); kind == "USB" && v != "" {
 			model = v + " " + model
 		}
-		list = append(list, Disk{name, kind, model, sectors * 512})
+		list = append(list, Disk{Name: name, Kind: kind, Model: model, Size: sectors * 512})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return list
@@ -166,7 +182,7 @@ func (a *agent) tell(s status) {
 // run talks to the server until there is nothing left to do.
 func (a *agent) run(sys, dev string) {
 	for failures := 0; ; time.Sleep(time.Second) {
-		found := disks(sys)
+		found := a.look(disks(sys), sys, dev)
 		var c command
 		err := a.post("/agent/poll", map[string]any{"disks": found, "boot": a.boot}, &c)
 		if errors.Is(err, errGone) {

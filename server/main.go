@@ -226,7 +226,7 @@ func (s *server) handler() http.Handler {
 	}
 	user("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		j := s.jobs.snapshot()
-		out := map[string]any{"images": s.list(), "free": free(s.images), "job": j, "now": time.Now()}
+		out := map[string]any{"images": s.list(), "free": free(s.images), "job": j, "now": time.Now(), "last": s.jobs.known()}
 		if j != nil {
 			silence := 25 * time.Second
 			if j.Phase == "updating" { // two restarts
@@ -254,14 +254,21 @@ func (s *server) handler() http.Handler {
 		e, path, ok := s.find(in.ID)
 		if !ok {
 			refuse(w, 404, "Dieses Image gibt es nicht mehr")
-		} else if err := s.jobs.arm("flash", e.Name, path, ""); err != nil {
+		} else if err := s.jobs.arm("flash", e.Name, path); err != nil {
 			refuse(w, 409, err.Error())
 		} else {
 			answer(w, 200, map[string]bool{"ok": true})
 		}
 	})
 	user("POST /api/backup", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.jobs.arm("backup", "", "", ""); err != nil {
+		if err := s.jobs.arm("backup", "", ""); err != nil {
+			refuse(w, 409, err.Error())
+			return
+		}
+		answer(w, 200, map[string]bool{"ok": true})
+	})
+	user("POST /api/read", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.jobs.arm("drive", "", ""); err != nil {
 			refuse(w, 409, err.Error())
 			return
 		}
@@ -273,19 +280,17 @@ func (s *server) handler() http.Handler {
 			Always bool
 		}
 		_ = body(r, &in)
-		kind := "boot"
-		if in.Always {
-			kind = "order"
-		}
 		if drives[in.Drive] == "" {
 			refuse(w, 400, "Dieses Laufwerk kenne ich nicht")
-		} else if in.Always && s.jobs.eeprom == nil {
-			refuse(w, 500, "Auf dem Server fehlt das Bootloader-Image")
-		} else if err := s.jobs.arm(kind, "", "", in.Drive); err != nil {
+		} else if err := s.jobs.choose(in.Drive, in.Always); err != nil {
 			refuse(w, 409, err.Error())
 		} else {
 			answer(w, 200, map[string]bool{"ok": true})
 		}
+	})
+	user("POST /api/back", func(w http.ResponseWriter, r *http.Request) {
+		s.jobs.back()
+		answer(w, 200, map[string]bool{"ok": true})
 	})
 	user("POST /api/confirm", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Order string }
@@ -421,6 +426,16 @@ func main() {
 	old, _ := filepath.Glob(filepath.Join(s.images, ".upload-*"))
 	for _, f := range old {
 		_ = os.Remove(f)
+	}
+	known := filepath.Join(*data, "last-boot.json")
+	if b, err := os.ReadFile(known); err == nil {
+		_ = json.Unmarshal(b, &s.jobs.last)
+	}
+	s.jobs.keep = func(i *Info) {
+		b, _ := json.Marshal(i)
+		if err := os.WriteFile(known, b, 0o600); err != nil {
+			log.Printf("nicht gespeichert: %v", err)
+		}
 	}
 	if s.jobs.eeprom, err = os.ReadFile(filepath.Join(*boot, "eeprom", "pieeprom.bin")); err != nil {
 		log.Printf("ohne Bootloader-Image: %v", err)

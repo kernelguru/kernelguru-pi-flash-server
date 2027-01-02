@@ -67,7 +67,7 @@ func TestAll(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "secret"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(extra, "malum.img.gz"), []byte("macos"), 0o600)
 	os.WriteFile(filepath.Join(extra, "malum.img.part"), []byte("no"), 0o600)
-	s := &server{jobs: Jobs{now: time.Now}, boot: boot, images: filepath.Join(dir, "images"), extra: []string{extra},
+	s := &server{jobs: Jobs{now: time.Now, keep: func(*Info) {}}, boot: boot, images: filepath.Join(dir, "images"), extra: []string{extra},
 		password: hashPassword("salt", "geheim123"), port: "8090", sessions: map[string]time.Time{}}
 	os.Mkdir(s.images, 0o700)
 	udp, _ := net.ListenPacket("udp4", "127.0.0.1:0")
@@ -114,7 +114,7 @@ func TestAll(t *testing.T) {
 			t.Fatalf("%s: %d, expected %d", what, got, code)
 		}
 	}
-	for _, p := range []string{"GET /api/state", "POST /api/arm", "POST /api/start", "POST /api/backup", "POST /api/boot", "POST /api/confirm", "GET /api/download/1/malum.img.gz", "PUT /api/images/a.img", "DELETE /api/images/a.img"} {
+	for _, p := range []string{"GET /api/state", "POST /api/arm", "POST /api/start", "POST /api/backup", "POST /api/boot", "POST /api/read", "POST /api/back", "POST /api/confirm", "GET /api/download/1/malum.img.gz", "PUT /api/images/a.img", "DELETE /api/images/a.img"} {
 		m, u, _ := strings.Cut(p, " ")
 		c, _ := call(m, u, nil, "")
 		want(p+" without login", c, 401)
@@ -167,7 +167,7 @@ func TestAll(t *testing.T) {
 	if _, ok := s.jobs.boot("10.0.0.9", true); ok {
 		t.Fatal("a second Pi got the job")
 	}
-	disk := Disk{"nvme0n1", "NVMe", "Test", 256e9}
+	disk := Disk{"nvme0n1", "NVMe", "Test", 256e9, true}
 	c, _ = call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, "wrong")
 	want("wrong token", c, 410)
 	_, a := call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, token)
@@ -176,7 +176,7 @@ func TestAll(t *testing.T) {
 	}
 	c, _ = call("GET", "/agent/image", nil, token)
 	want("image before confirmation", c, 410)
-	c, _ = call("POST", "/api/start", Disk{"nvme0n1", "NVMe", "Other", 256e9}, "")
+	c, _ = call("POST", "/api/start", Disk{"nvme0n1", "NVMe", "Other", 256e9, true}, "")
 	want("other disk", c, 409)
 	c, _ = call("POST", "/api/start", disk, "")
 	want("start", c, 200)
@@ -215,7 +215,7 @@ func TestAll(t *testing.T) {
 		call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, token)
 		c, _ = call("POST", "/agent/backup", []byte("early"), token)
 		want("backup before confirmation", c, 410)
-		start := map[string]any{"name": disk.Name, "kind": disk.Kind, "model": disk.Model, "size": disk.Size, "file": file}
+		start := map[string]any{"name": disk.Name, "kind": disk.Kind, "model": disk.Model, "size": disk.Size, "start": true, "file": file}
 		c, a = call("POST", "/api/start", start, "")
 		want("start backup "+a["raw"].(string), c, 200)
 		_, a = call("POST", "/agent/poll", map[string]any{"disks": []Disk{disk}}, token)

@@ -51,7 +51,6 @@ boot() { # disk file: starts the emulator with an open job
     -serial "file:$work/serial" -kernel "$(echo "$work"/deb/boot/vmlinuz-*)" -initrd "$work/test/initramfs.gz" -append "$line" \
     -netdev user,id=n -device virtio-net-pci,netdev=n,romfile= \
     -drive "file=$1,format=raw,if=none,id=d" -device nvme,drive=d,serial=test-ssd </dev/null & vm=$!
-  if [ -n "${bootonly:-}" ]; then return; fi
   phase 240 ready
   disk="$(api "$base/api/state" | jq -c '.job.disks[0]')"; echo "$disk"
   [ "$(jq -r .name <<<"$disk")" = nvme0n1 ]
@@ -110,10 +109,16 @@ api -d "$(jq -c '.file="halb"' <<<"$disk")" "$base/api/start" >/dev/null
 phase 60 "reading done"; api -d '{}' "$base/api/cancel" >/dev/null; wait $vm
 if [ "$p" = reading ]; then sleep 2; [ -z "$(docker exec pi-flash-server ls -A /data/images | grep -v '^Mein Backup' || true)" ]; fi
 
-echo "== Startlaufwerk, einmal: ohne Pi-Firmware eine klare Meldung"
+echo "== Startlaufwerk auslesen, einmal anders: ohne Pi-Firmware eine klare Meldung"
+truncate -s 1G "$work/start"; sgdisk -n1:2048:+300M -t1:0700 -n2:0:0 "$work/start" >/dev/null
+mkfs.vfat -F 32 --offset 2048 "$work/start" 307200 >/dev/null; echo "# x" > "$work/c"; mcopy -i "$work/start@@1M" "$work/c" ::config.txt
+sha256sum "$work/start" > "$work/start.sum"
+api -d '{}' "$base/api/read" >/dev/null
+boot "$work/start"; [ "$(jq -r .start <<<"$disk")" = true ]
+api "$base/api/state" | jq -c .last
 api -d '{"Drive":"usb"}' "$base/api/boot" >/dev/null
-bootonly=1 boot "$work/ssd"
-phase 240 failed; job error; finished
+phase 60 failed; job error; finished
+sha256sum -c "$work/start.sum"   # nothing was written to it
 
 echo "== Startlaufwerk, dauerhaft: Pi aus Skript, Dateien wie von Raspberry Pis Werkzeugen"
 pi() { # id, settings
@@ -121,8 +126,10 @@ pi() { # id, settings
   jq -n --arg id "$1" --arg c "$2" '{disks:[],boot:{id:$id,pi5:true,built:1750000000,config:$c}}' \
     | curl -fsS -H "X-Flash-Token: $token" -d @- "$base/agent/poll"
 }
-api -d '{"Drive":"nvme","Always":true}' "$base/api/boot" >/dev/null
+api -d '{}' "$base/api/read" >/dev/null
 pi eins $'[all]\nBOOT_UART=1\nBOOT_ORDER=0xf4612\nTFTP_IP=1.2.3.4\n' | grep wait
+[ "$(api "$base/api/state" | jq -r .last.order)" = 0xf4612 ]
+api -d '{"Drive":"nvme","Always":true}' "$base/api/boot" >/dev/null
 if curl -fsS -m 5 "tftp://127.0.0.1/1a2b3c4d/pieeprom.upd" -o /dev/null; then echo "Bootloader ohne Bestätigung"; exit 1; fi
 job config > "$work/conf"; cat "$work/conf"
 api -d '{"Order":"0xf4162"}' "$base/api/confirm" >/dev/null

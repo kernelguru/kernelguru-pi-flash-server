@@ -146,21 +146,40 @@ func TestOrderJob(t *testing.T) {
 		}
 		return a && c
 	}
-	s.arm("order", "", "", "nvme")
+	kept := 0
+	s.keep = func(*Info) { kept++ }
+	choose := func(drive string, always, ok bool) {
+		t.Helper()
+		if err := s.choose(drive, always); (err == nil) != ok {
+			t.Fatal(drive, always, err)
+		}
+	}
+	s.arm("drive", "", "")
+	choose("nvme", false, false) // the Pi isn't there yet
 	start("a")
+	poll("wait")
+	choose("nvme", true, true)
 	poll("wait")
 	if files("10.0.0.5") {
 		t.Fatal("bootloader without confirmation")
 	}
+	s.back()
+	if s.confirm("0xf4162") == nil {
+		t.Fatal("confirmed after going back")
+	}
+	poll("wait")
+	choose("sd", true, false) // is already so
+	choose("nvme", true, true)
 	if s.confirm("0xf6142") == nil {
 		t.Fatal("confirmed something else")
 	}
 	if err := s.confirm("0xf4162"); err != nil {
 		t.Fatal(err)
 	}
+	s.back() // too late
 	poll("reboot")
 	poll("reboot") // still the same start
-	if s.arm("boot", "", "", "sd") == nil {
+	if s.arm("drive", "", "") == nil {
 		t.Fatal("new job during the update")
 	}
 	if files("10.0.0.6") {
@@ -175,18 +194,15 @@ func TestOrderJob(t *testing.T) {
 	if j := s.snapshot(); j.Phase != "done" || j.Order != "0xf4162" || files("10.0.0.5") {
 		t.Fatalf("%+v", j)
 	}
-
-	// already right
-	s.arm("order", "", "", "nvme")
-	start("c")
-	poll("reboot")
-	if j := s.snapshot(); j.Phase != "done" || j.Note == "" {
-		t.Fatalf("%+v", j)
+	if l := s.known(); l.Order != "0xf4162" || kept != 2 {
+		t.Fatalf("%+v %d", l, kept)
 	}
+
 	// the Pi doesn't take it, and may not try for ever
-	s.arm("order", "", "", "usb")
+	s.arm("drive", "", "")
 	start("d")
 	poll("wait")
+	choose("usb", true, true)
 	s.confirm("0xf6142")
 	poll("reboot")
 	old, n := pi.Config, 0
@@ -201,17 +217,18 @@ func TestOrderJob(t *testing.T) {
 	if j := s.snapshot(); j.Phase != "failed" || j.Error == "" {
 		t.Fatalf("%+v", j)
 	}
-	// refused
-	s.arm("order", "", "", "usb")
+	// not for good, but for one start, unless it is too old
+	s.arm("drive", "", "")
 	pi.Signed = true
 	start("f")
-	poll("reboot")
-	if j := s.snapshot(); j.Phase != "failed" {
-		t.Fatalf("%+v", j)
-	}
-	// only the next start
-	s.arm("boot", "", "", "usb")
-	start("g")
+	poll("wait")
+	choose("nvme", true, false)
+	pi.Built = onceSince - 1
+	poll("wait")
+	choose("usb", false, false)
+	pi.Built = onceSince
+	poll("wait")
+	choose("usb", false, true)
 	if c, _ := s.poll(token, nil, pi); c["cmd"] != "boot" || c["order"] != "0xf614" {
 		t.Fatal(c)
 	}
@@ -220,9 +237,9 @@ func TestOrderJob(t *testing.T) {
 		t.Fatal("network start after the job")
 	}
 	// after flashing
-	s.arm("flash", "a.img", "a.img", "")
+	s.arm("flash", "a.img", "a.img")
 	start("h")
-	d := Disk{"nvme0n1", "NVMe", "x", 1}
+	d := Disk{"nvme0n1", "NVMe", "x", 1, true}
 	s.poll(token, []Disk{d}, pi)
 	if s.confirm("") == nil {
 		t.Fatal("bootloader change in a flash job")
@@ -232,5 +249,34 @@ func TestOrderJob(t *testing.T) {
 	}
 	if c, _ := s.poll(token, []Disk{d}, pi); c["cmd"] != "flash" || c["order"] != "0xf416" {
 		t.Fatal(c)
+	}
+	s.status(token, "writing", 1, 2, "")
+	if l := s.known(); !l.Stale || l.First != "nvme0n1" {
+		t.Fatalf("%+v", l)
+	}
+}
+
+func TestFirst(t *testing.T) {
+	sd, nvme, usb := Disk{"mmcblk0", "SD-Karte", "", 1, true}, Disk{"nvme0n1", "NVMe", "", 1, true}, Disk{"sda", "USB", "", 1, true}
+	empty := Disk{"mmcblk0", "SD-Karte", "", 1, false}
+	for _, c := range []struct {
+		order string
+		disks []Disk
+		known bool
+		name  string
+	}{
+		{"0xf4612", []Disk{sd, nvme, usb}, true, "mmcblk0"},
+		{"0xf4612", []Disk{empty, nvme, usb}, true, "nvme0n1"},
+		{"0xf6142", []Disk{sd, nvme, usb}, true, "sda"},
+		{"0xf4612", []Disk{empty}, true, ""},
+		{"0xf4612", nil, true, ""},
+		{"0xf41", []Disk{nvme}, true, ""},
+		{"0xf71", []Disk{nvme}, false, ""},
+		{"0xf461", []Disk{{"sda", "USB", "", 1, false}, {"sdb", "USB", "", 1, true}}, true, "sdb"},
+		{"", []Disk{sd}, false, ""},
+	} {
+		if known, name := first(c.order, c.disks); known != c.known || name != c.name {
+			t.Error(c, known, name)
+		}
 	}
 }

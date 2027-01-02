@@ -22,6 +22,44 @@ type Boot struct {
 	Problem string `json:"problem"`
 }
 
+// Info is how a Pi starts, as it was at the given time.
+type Info struct {
+	ID      string    `json:"id"`
+	Time    time.Time `json:"time"`
+	Pi      string    `json:"pi"`
+	Built   int64     `json:"built"`
+	Order   string    `json:"order"`
+	Problem string    `json:"problem"`
+	Disks   []Disk    `json:"disks"`
+	Known   bool      `json:"known"` // whether First says something
+	First   string    `json:"first"` // name of the disk it starts from normally, empty if there is none
+	Stale   bool      `json:"stale"` // something was written since
+}
+
+// Bootloaders before January 2025 don't know a boot order for one start.
+const onceSince = 1736726400
+
+// first works out the disk that a boot order leads to. The network doesn't count, as this server offers nothing without a job.
+func first(order string, disks []Disk) (known bool, name string) {
+	digits := strings.TrimPrefix(order, "0x")
+	for i := len(digits) - 1; i >= 0; i-- {
+		switch c := digits[i : i+1]; c {
+		case "1", "4", "6":
+			for _, d := range disks {
+				if d.Start && drives[driveOf(d.Kind)] == c {
+					return true, d.Name
+				}
+			}
+		case "2":
+		case "f":
+			return true, ""
+		default: // HTTP, USB boot mode, stop
+			return false, ""
+		}
+	}
+	return digits != "", ""
+}
+
 // drives are the digits for BOOT_ORDER, which the bootloader reads from right to left.
 var drives = map[string]string{"sd": "1", "nvme": "6", "usb": "4"}
 

@@ -22,11 +22,17 @@ komprimiert und schickt es an den Server. Das fertige `.img.gz` steht in der Lis
 
 ## Startlaufwerk
 
-**Nur beim nächsten Start:** NVMe, USB oder SD-Karte wählen, *Übernehmen*, Pi neu starten. Er holt kurz das kleine Linux und
-startet dann einmal vom gewählten Laufwerk. Geschrieben wird nichts. Nötig ist ein Bootloader ab dem 14.01.2025. Dasselbe
-macht nach dem Flashen der Haken *Danach einmal von diesem Laufwerk starten*.
+*Auslesen* tippen und den Pi neu starten. Er holt das kleine Linux, und die Seite zeigt die eingestellte Reihenfolge, die
+angeschlossenen Laufwerke und wovon er normal startet. Dann wählst du, ob sich etwas ändern soll. Der letzte Stand bleibt auf
+der Seite stehen.
 
-**Dauerhaft:** Der Pi meldet seine Bootloader-Einstellungen, und nach der Bestätigung im Browser aktualisiert er sich auf dem
+Wovon er normal startet, rechnet der Server aus: das erste Laufwerk der Reihenfolge, das eine FAT-Partition mit `config.txt`
+oder `autoboot.txt` hat. Ob das System darauf heil ist, weiß er nicht. Die Laufwerke werden nur gelesen.
+
+**Einmal davon starten:** Der Pi startet einmal vom gewählten Laufwerk, geschrieben wird nichts. Nötig ist ein Bootloader ab
+dem 14.01.2025. Dasselbe macht nach dem Flashen der Haken *Danach einmal von diesem Laufwerk starten*.
+
+**Dauerhaft ändern:** Nach der Bestätigung im Browser aktualisiert sich der Pi auf dem
 offiziellen Weg übers Netzwerk (`pieeprom.upd`). Danach startet er noch einmal das kleine Linux, und der Server prüft, ob die
 neue Reihenfolge gilt.
 

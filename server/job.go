@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,11 +17,12 @@ type Disk struct {
 	Kind  string `json:"kind"`
 	Model string `json:"model"`
 	Size  int64  `json:"size"`
+	Start bool   `json:"start"` // the Pi could start from it
 }
 
 // Job is one image for one Pi, a backup from it, or a change of its boot order. There is at most one at a time, and only while it is open does the Pi get anything over TFTP.
 type Job struct {
-	Kind   string    `json:"kind"` // flash, backup, boot (order for the next start) or order (for good)
+	Kind   string    `json:"kind"` // flash, backup or drive, which becomes boot (order for the next start) or order (for good)
 	Image  string    `json:"image"`
 	Phase  string    `json:"phase"` // armed, booting, ready, starting, writing or reading, syncing, verifying, done, error, updating, failed, cancelled, expired
 	Pi     string    `json:"pi"`
@@ -51,6 +53,9 @@ type Jobs struct {
 	now func() time.Time
 	// the bootloader image that new settings go into
 	eeprom []byte
+	// what a Pi said last about how it starts, and where to keep it
+	last *Info
+	keep func(*Info)
 }
 
 const (
@@ -105,7 +110,7 @@ func (s *Jobs) snapshot() *Job {
 	return &c
 }
 
-func (s *Jobs) arm(kind, image, path, drive string) error {
+func (s *Jobs) arm(kind, image, path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.current(); j != nil && j.busy() && s.now().Sub(j.seen) < time.Minute {
@@ -114,7 +119,7 @@ func (s *Jobs) arm(kind, image, path, drive string) error {
 	if j := s.current(); j != nil && j.Phase == "updating" && s.now().Sub(j.seen) < 5*time.Minute {
 		return errBusy
 	}
-	s.job = &Job{Kind: kind, Drive: drive, Image: image, path: path, Phase: "armed", token: rand.Text() + rand.Text(), seen: s.now(), Began: s.now()}
+	s.job = &Job{Kind: kind, Image: image, path: path, Phase: "armed", token: rand.Text() + rand.Text(), seen: s.now(), Began: s.now()}
 	return nil
 }
 
@@ -163,12 +168,14 @@ func (s *Jobs) poll(token string, disks []Disk, boot Boot) (cmd map[string]strin
 		return nil, false
 	}
 	j.Disks = disks
+	s.learn(j, disks, boot)
 	switch j.Kind {
 	case "boot":
-		j.Phase, j.Order = "starting", orderOf(j.Drive, false)
 		return map[string]string{"cmd": "boot", "order": j.Order}, true
 	case "order":
-		return map[string]string{"cmd": s.reorder(j, boot)}, true
+		return map[string]string{"cmd": s.verify(j, boot)}, true
+	case "drive":
+		j.boot, j.Old = boot, orderIn(boot.Config)
 	}
 	switch j.Phase {
 	case "starting":
@@ -180,34 +187,85 @@ func (s *Jobs) poll(token string, disks []Disk, boot Boot) (cmd map[string]strin
 	return map[string]string{"cmd": "wait"}, true
 }
 
-// reorder is one step of changing the boot order for good, and says what the Pi has to do.
-func (s *Jobs) reorder(j *Job, boot Boot) string {
-	if j.Phase == "updating" {
-		if boot.ID == j.boot.ID { // it didn't hear that it should restart
-			return "reboot"
+func (s *Jobs) known() *Info {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last == nil {
+		return nil
+	}
+	c := *s.last
+	return &c
+}
+
+// learn remembers how the Pi starts.
+func (s *Jobs) learn(j *Job, disks []Disk, boot Boot) {
+	if l := s.last; l != nil && l.ID == boot.ID && slices.Equal(l.Disks, disks) {
+		return
+	}
+	s.last = &Info{ID: boot.ID, Time: s.now(), Pi: j.Pi, Built: boot.Built, Order: orderIn(boot.Config), Problem: boot.Problem, Disks: disks}
+	s.last.Known, s.last.First = first(s.last.Order, disks)
+	s.keep(s.last)
+}
+
+// verify says what the Pi has to do while its boot order changes for good.
+func (s *Jobs) verify(j *Job, boot Boot) string {
+	if j.Phase != "updating" {
+		return "wait"
+	}
+	if boot.ID == j.boot.ID { // it didn't hear that it should restart
+		return "reboot"
+	}
+	j.update, j.sig = nil, nil
+	if orderIn(boot.Config) == j.Order {
+		j.Phase = "done"
+	} else {
+		j.Phase, j.Error = "failed", "Der Pi hat den neuen Bootloader nicht übernommen. Es gilt weiter die alte Reihenfolge."
+		if j.sent == 0 {
+			j.Error += " Er hat die Datei nicht abgeholt."
 		}
-		j.update, j.sig = nil, nil
-		if orderIn(boot.Config) == j.Order {
-			j.Phase = "done"
-		} else {
-			j.Phase, j.Error = "failed", "Der Pi hat den neuen Bootloader nicht übernommen. Es gilt weiter die alte Reihenfolge."
-			if j.sent == 0 {
-				j.Error += " Er hat die Datei nicht abgeholt."
-			}
+	}
+	return "reboot"
+}
+
+// choose picks the drive to start from, after the Pi has said how it starts now. For good needs another confirmation.
+func (s *Jobs) choose(drive string, always bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.current()
+	if j == nil || j.Kind != "drive" || j.Phase != "ready" {
+		return errNoJob
+	}
+	if s.now().Sub(j.seen) > 15*time.Second {
+		return errors.New("Der Pi antwortet gerade nicht")
+	}
+	if !always {
+		if j.boot.Built != 0 && j.boot.Built < onceSince {
+			return errors.New("Der Bootloader des Pi ist zu alt für einen einmaligen Start, nötig ist einer ab dem 14.01.2025")
 		}
-		return "reboot"
+		j.Kind, j.Phase, j.Drive, j.Order = "boot", "starting", drive, orderOf(drive, false)
+		return nil
 	}
-	j.boot, j.Old, j.Order, j.Config = boot, orderIn(boot.Config), orderOf(j.Drive, true), ""
-	if err := updatable(boot, s.eeprom); err != nil {
-		j.Phase, j.Error = "failed", err.Error()
-		return "reboot"
+	if s.eeprom == nil {
+		return errors.New("Auf dem Server fehlt das Bootloader-Image")
 	}
-	if j.Old == j.Order {
-		j.Phase, j.Note = "done", "Der Pi war schon so eingestellt, es wurde nichts geschrieben."
-		return "reboot"
+	if err := updatable(j.boot, s.eeprom); err != nil {
+		return err
 	}
-	j.Phase, j.Config = "ready", reorder(boot.Config, j.Order)
-	return "wait"
+	order := orderOf(drive, true)
+	if j.Old == order {
+		return errors.New("Diese Reihenfolge ist schon eingestellt")
+	}
+	j.Kind, j.Drive, j.Order, j.Config = "order", drive, order, reorder(j.boot.Config, order)
+	return nil
+}
+
+// back leaves the confirmation without a change.
+func (s *Jobs) back() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.current(); j != nil && j.Kind == "order" && j.Phase == "ready" {
+		j.Kind, j.Drive, j.Order, j.Config = "drive", "", "", ""
+	}
 }
 
 // confirm prepares the new bootloader for the Pi's next start. order is what the user has seen.
@@ -290,6 +348,10 @@ func (s *Jobs) status(token, phase string, done, total int64, text string) bool 
 		j.Phase, j.Error, j.Note = phase, "", text
 	case "writing", "reading", "syncing", "verifying", "error", "failed":
 		j.Phase, j.Done, j.Total, j.Error = phase, done, total, text
+		if phase == "writing" && s.last != nil && !s.last.Stale {
+			s.last.Stale = true
+			s.keep(s.last)
+		}
 	}
 	return true
 }
