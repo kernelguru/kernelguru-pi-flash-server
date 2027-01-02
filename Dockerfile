@@ -2,7 +2,7 @@
 FROM --platform=linux/arm64 busybox:musl AS busybox-arm64
 
 FROM golang:1-alpine AS build
-RUN apk add --no-cache cpio curl xz
+RUN apk add --no-cache cpio curl tar xz
 WORKDIR /src
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /server ./server \

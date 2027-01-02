@@ -30,6 +30,11 @@ for m in fs/fuse/fuse fs/ntfs3/ntfs3 fs/exfat/exfat fs/xfs/xfs fs/btrfs/btrfs cr
   xz -d "$file.xz"
 done
 mkdir -p "$out"
-tar -C "$root" -cf - --owner 0 --group 0 . | gzip -9 > "$out/rescue.tar.gz"
+tar -C "$root" -cf "$root.tar" --owner 0 --group 0 . # not in a pipe, which would hide an error
+for f in bin/busybox usr/sbin/sshd usr/local/bin/rettung lib/rescue/fuse.ko; do
+  tar -tf "$root.tar" "./$f" >/dev/null
+done
+gzip -9c "$root.tar" > "$out/rescue.tar.gz"
+rm -f "$root.tar"
 rm -rf "${root:?}"
 ls -la "$out/rescue.tar.gz"
