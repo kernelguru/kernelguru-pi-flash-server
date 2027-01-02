@@ -1,0 +1,4 @@
+#!/bin/sh
+cat /etc/motd
+cd /root
+exec bash -l

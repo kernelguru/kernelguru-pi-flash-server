@@ -36,6 +36,7 @@ cat > "$root/udhcpc.sh" <<'EOF'
 #!/bin/sh
 b=/bin/busybox
 [ "$1" = bound ] || [ "$1" = renew ] || exit 0
+for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
 $b ip addr flush dev "$interface"
 $b ip addr add "$ip/${mask:-24}" dev "$interface"
 for r in $router; do $b ip route add default via "$r" dev "$interface"; break; done

@@ -1,0 +1,6 @@
+
+  Rettungssystem des Pi-Flash-Servers. Es läuft nur im Arbeitsspeicher,
+  und von selbst ist kein Laufwerk eingehängt.
+
+  Los geht es mit:  rettung
+

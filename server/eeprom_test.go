@@ -280,3 +280,56 @@ func TestFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestRescueJob(t *testing.T) {
+	now := time.Now()
+	s := &Jobs{now: func() time.Time { return now }, keep: func(*Info) {}}
+	s.arm("rescue", "", "")
+	first := s.snapshot().Secret
+	if len(first) != 14 {
+		t.Fatal(first)
+	}
+	token, _ := s.boot("10.0.0.5", true)
+	for range 2 { // the answer may get lost
+		if c, _ := s.poll(token, nil, Boot{ID: "a"}); c["cmd"] != "rescue" || c["password"] != first || c["now"] == "" {
+			t.Fatal(c)
+		}
+	}
+	s.status(token, "loading", 1, 2, "")
+	s.reached(token, "10.0.0.7")
+	s.status(token, "running", 0, 0, "SHA256:x")
+	if c, ok := s.poll(token, nil, Boot{ID: "a"}); !ok || c["cmd"] != "wait" {
+		t.Fatal(c)
+	}
+	if j := s.snapshot(); j.Phase != "running" || j.Note != "SHA256:x" || j.Addr != "10.0.0.7" || j.Secret != first {
+		t.Fatalf("%+v", j)
+	}
+	if s.arm("drive", "", "") == nil {
+		t.Fatal("another job while it runs")
+	}
+	s.cancel()
+	if j := s.snapshot(); j.Phase != "stopping" {
+		t.Fatalf("%+v", j)
+	}
+	if c, _ := s.poll(token, nil, Boot{ID: "a"}); c["cmd"] != "reboot" {
+		t.Fatal(c)
+	}
+	if j := s.snapshot(); j.Phase != "done" || j.Secret != "" {
+		t.Fatalf("%+v", j)
+	}
+	if _, ok := s.boot("10.0.0.5", true); ok {
+		t.Fatal("starts again")
+	}
+	// one that is gone doesn't block
+	s.arm("rescue", "", "")
+	token, _ = s.boot("10.0.0.5", true)
+	s.status(token, "running", 0, 0, "")
+	if s.snapshot().Secret == first {
+		t.Fatal("same password")
+	}
+	now = now.Add(2 * time.Minute)
+	s.cancel()
+	if j := s.snapshot(); j.Phase != "cancelled" {
+		t.Fatalf("%+v", j)
+	}
+}

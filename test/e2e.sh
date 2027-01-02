@@ -49,9 +49,10 @@ boot() { # disk file: starts the emulator with an open job
   : > "$work/serial"
   timeout 900 qemu-system-aarch64 -M virt -cpu cortex-a76 -smp 4 -m 1024 -display none -monitor none -no-reboot \
     -serial "file:$work/serial" -kernel "$(echo "$work"/deb/boot/vmlinuz-*)" -initrd "$work/test/initramfs.gz" -append "$line" \
-    -netdev user,id=n -device virtio-net-pci,netdev=n,romfile= \
+    -netdev user,id=n,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n,romfile= \
     -drive "file=$1,format=raw,if=none,id=d" -device nvme,drive=d,serial=test-ssd </dev/null & vm=$!
-  phase 240 ready
+  phase 240 "${ready:-ready}"
+  if [ -n "${ready:-}" ]; then job secret > "$work/secret"; return; fi
   disk="$(api "$base/api/state" | jq -c '.job.disks[0]')"; echo "$disk"
   [ "$(jq -r .name <<<"$disk")" = nvme0n1 ]
 }
@@ -142,5 +143,33 @@ echo "== Kernel des Pi 5 mit unserem Mini-Linux"
 timeout -k 2 60 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a76 -m 1024 -display none -monitor none -serial "file:$work/pi5" \
   -kernel "$work/pi/kernel_2712.img" -initrd "$work/pi/initramfs.gz" -append "console=ttyAMA0 flash.url=http://10.0.2.2 flash.token=x" </dev/null || true
 grep -m1 "Mini-Linux gestartet" "$work/pi5"
+
+echo "== Rettungssystem mit dem Kernel des Pi 5"
+test/rescue-pi.sh "$work/pi" "$work/busybox"
+
+echo "== Rettungssystem benutzen"
+# the emulator's kernel needs its own drivers
+depmod -b "$work/deb/usr" "$(ls "$work/deb/usr/lib/modules")"; lib="$(echo "$work"/deb/usr/lib/modules/*)"; mkdir -p "$work/more/lib/rescue"
+for m in fuse btrfs exfat ntfs3 ext4 vfat xfs nls_cp437 nls_ascii nls_iso8859-1 nls_utf8 crc32c crc32c_generic crc32c-cryptoapi xxhash_generic blake2b_generic; do
+  sed -n "s|:||; \|/$m\.ko|{s| |\n|g;p}" "$lib/modules.dep" | grep . || true
+done | sort -u | while read -r f; do
+  n="$(basename "$f")"
+  case "$f" in *.xz) xz -dc "$lib/$f" > "$work/more/lib/rescue/${n%.xz}" ;; *) cp "$lib/$f" "$work/more/lib/rescue/$n" ;; esac
+done
+gzip -dc "$work/pi/rescue.tar.gz" > "$work/rescue.tar"; tar -rf "$work/rescue.tar" -C "$work/more" ./lib; gzip -1 "$work/rescue.tar"
+docker cp "$work/rescue.tar.gz" pi-flash-server:/boot/rescue.tar.gz
+test/rescue-disk.sh "$work/krank" "$work/busybox"
+api -d '{}' "$base/api/rescue" >/dev/null
+ready=running boot "$work/krank"
+test/rescue.sh 2222 "$(job secret)"
+bash setup.sh >/dev/null   # a restart of the server must not end it
+sleep 5; kill -0 $vm
+sshpass -p "$(cat "$work/secret")" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 2222 root@127.0.0.1 reboot || true
+wait $vm
+mcopy -n -i "$work/krank@@1M" ::config.txt - >/dev/null
+n3="$(sgdisk -i 3 "$work/krank" | awk '/^First/{print $3}')"; dd if="$work/krank" of="$work/ntfs" bs=512 skip="$n3" count=262144 status=none
+ntfscat "$work/ntfs" zuletzt.txt | grep zuletzt; ntfsfix -n "$work/ntfs"
+n2="$(sgdisk -i 2 "$work/krank" | awk '/^First/{print $3}')"; dd if="$work/krank" of="$work/ext4" bs=512 skip="$n2" count=262144 status=none
+e2fsck -fn "$work/ext4"; debugfs -R "cat /root/zuletzt" "$work/ext4" 2>/dev/null | grep zuletzt
 bash setup.sh stop
 echo "Test bestanden"

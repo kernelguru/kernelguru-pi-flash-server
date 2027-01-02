@@ -27,10 +27,13 @@ type Disk struct {
 }
 
 type command struct {
-	Cmd    string `json:"cmd"` // wait, flash, backup, boot or reboot
+	Cmd    string `json:"cmd"` // wait, flash, backup, boot, rescue or reboot
 	Target string `json:"target"`
 	Image  string `json:"image"`
 	Order  string `json:"order"` // for the next start: with boot at once, with flash afterwards
+	// for the rescue system
+	Password string `json:"password"`
+	Now      string `json:"now"`
 }
 
 type agent struct {
@@ -40,6 +43,11 @@ type agent struct {
 	phase      string
 	boot       Boot
 	known      map[Disk]bool
+	off        bool // switch off instead of a restart
+}
+
+func (a *agent) hello(found []Disk) map[string]any {
+	return map[string]any{"disks": found, "boot": a.boot}
 }
 
 var errGone = errors.New("der Auftrag ist beendet")
@@ -184,7 +192,7 @@ func (a *agent) run(sys, dev string) {
 	for failures := 0; ; time.Sleep(time.Second) {
 		found := a.look(disks(sys), sys, dev)
 		var c command
-		err := a.post("/agent/poll", map[string]any{"disks": found, "boot": a.boot}, &c)
+		err := a.post("/agent/poll", a.hello(found), &c)
 		if errors.Is(err, errGone) {
 			say("%v", err)
 			return
@@ -201,6 +209,12 @@ func (a *agent) run(sys, dev string) {
 		failures = 0
 		switch c.Cmd {
 		case "reboot":
+			return
+		case "rescue":
+			if err := a.rescue(c); err != nil {
+				say("FEHLER: %v", err)
+				a.tell(status{Phase: "failed", Error: err.Error()})
+			}
 			return
 		case "boot":
 			s := status{Phase: "done"}
@@ -304,6 +318,9 @@ func main() {
 		say("Neustart")
 		syscall.Sync()
 		time.Sleep(2 * time.Second)
+		if a.off {
+			_ = syscall.Reboot(syscall.LINUX_REBOOT_CMD_POWER_OFF)
+		}
 		_ = syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART)
 		select {}
 	}()

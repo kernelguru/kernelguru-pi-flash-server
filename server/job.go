@@ -4,9 +4,11 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"errors"
+	"math/big"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,9 +24,9 @@ type Disk struct {
 
 // Job is one image for one Pi, a backup from it, or a change of its boot order. There is at most one at a time, and only while it is open does the Pi get anything over TFTP.
 type Job struct {
-	Kind   string    `json:"kind"` // flash, backup or drive, which becomes boot (order for the next start) or order (for good)
+	Kind   string    `json:"kind"` // flash, backup, rescue, or drive, which becomes boot (order for the next start) or order (for good)
 	Image  string    `json:"image"`
-	Phase  string    `json:"phase"` // armed, booting, ready, starting, writing or reading, syncing, verifying, done, error, updating, failed, cancelled, expired
+	Phase  string    `json:"phase"` // armed, booting, ready, starting, writing or reading, syncing, verifying, done, error, updating, loading, running, stopping, failed, cancelled, expired
 	Pi     string    `json:"pi"`
 	Disks  []Disk    `json:"disks"`
 	Target string    `json:"target"`
@@ -34,6 +36,8 @@ type Job struct {
 	Note   string    `json:"note"`
 	Drive  string    `json:"drive"` // the one to start from
 	Order  string    `json:"order"`
+	Addr   string    `json:"addr"`   // the small Linux can have another address than the bootloader
+	Secret string    `json:"secret"` // password for the rescue system
 	Old    string    `json:"old"`    // boot order until now
 	Config string    `json:"config"` // the bootloader's settings with the new order
 	Began  time.Time `json:"began"`
@@ -106,6 +110,9 @@ func (s *Jobs) snapshot() *Job {
 	}
 	c := *s.job
 	c.update, c.sig = nil, nil
+	if !c.open() {
+		c.Secret = ""
+	}
 	c.Disks = append([]Disk{}, s.job.Disks...)
 	return &c
 }
@@ -116,10 +123,14 @@ func (s *Jobs) arm(kind, image, path string) error {
 	if j := s.current(); j != nil && j.busy() && s.now().Sub(j.seen) < time.Minute {
 		return errBusy
 	}
-	if j := s.current(); j != nil && j.Phase == "updating" && s.now().Sub(j.seen) < 5*time.Minute {
+	if j := s.current(); j != nil && (j.Phase == "updating" && s.now().Sub(j.seen) < 5*time.Minute ||
+		j.Kind == "rescue" && (j.Phase == "loading" || j.Phase == "running" || j.Phase == "stopping") && s.now().Sub(j.seen) < time.Minute) {
 		return errBusy
 	}
 	s.job = &Job{Kind: kind, Image: image, path: path, Phase: "armed", token: rand.Text() + rand.Text(), seen: s.now(), Began: s.now()}
+	if kind == "rescue" {
+		s.job.Secret = password()
+	}
 	return nil
 }
 
@@ -127,6 +138,10 @@ func (s *Jobs) cancel() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.current(); j != nil {
+		if j.Kind == "rescue" && j.Phase == "running" && s.now().Sub(j.seen) < time.Minute {
+			j.Phase = "stopping" // the Pi has to hear it, as it goes on without this server otherwise
+			return
+		}
 		j.Phase = "cancelled"
 	}
 }
@@ -168,8 +183,18 @@ func (s *Jobs) poll(token string, disks []Disk, boot Boot) (cmd map[string]strin
 		return nil, false
 	}
 	j.Disks = disks
+	if j.Kind == "rescue" && (j.Phase == "running" || j.Phase == "stopping") {
+		if j.Phase == "stopping" {
+			j.Phase = "done"
+			return map[string]string{"cmd": "reboot"}, true
+		}
+		return map[string]string{"cmd": "wait"}, true
+	}
 	s.learn(j, disks, boot)
 	switch j.Kind {
+	case "rescue":
+		j.Phase = "loading"
+		return map[string]string{"cmd": "rescue", "password": j.Secret, "now": strconv.FormatInt(s.now().Unix(), 10)}, true
 	case "boot":
 		return map[string]string{"cmd": "boot", "order": j.Order}, true
 	case "order":
@@ -344,9 +369,13 @@ func (s *Jobs) status(token, phase string, done, total int64, text string) bool 
 		return true
 	}
 	switch phase {
+	case "running":
+		if j.Kind == "rescue" {
+			j.Phase, j.Note, j.Began = phase, text, s.now()
+		}
 	case "done":
 		j.Phase, j.Error, j.Note = phase, "", text
-	case "writing", "reading", "syncing", "verifying", "error", "failed":
+	case "writing", "reading", "syncing", "verifying", "loading", "error", "failed":
 		j.Phase, j.Done, j.Total, j.Error = phase, done, total, text
 		if phase == "writing" && s.last != nil && !s.last.Stale {
 			s.last.Stale = true
@@ -398,6 +427,32 @@ func (s *Jobs) finish(token string, store func() (string, error)) error {
 		j.Phase, j.Image, j.Error = "done", name, ""
 	}
 	return err
+}
+
+// reached remembers where the Pi's small Linux calls from.
+func (s *Jobs) reached(token, addr string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.agent(token)
+	if j == nil {
+		return false
+	}
+	j.Addr = addr
+	return true
+}
+
+// password makes one that is easy to type: no characters that look alike, and no y and z.
+func password() string {
+	const letters = "abcdefghkmnpqrstuvwx23456789"
+	b := make([]byte, 12)
+	for i := range b {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
+		if err != nil {
+			panic(err)
+		}
+		b[i] = letters[n.Int64()]
+	}
+	return string(b[:4]) + "-" + string(b[4:8]) + "-" + string(b[8:])
 }
 
 func (s *Jobs) blame(token, text string) {

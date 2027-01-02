@@ -1,0 +1,167 @@
+#!/bin/bash
+# Helfer für das Rettungssystem. Ohne Angaben zeigt er die Laufwerke und die Befehle.
+set -uo pipefail
+base=/mnt
+
+die() { echo "Fehler: $*" >&2; exit 1; }
+typ() { blkid -p -o value -s TYPE "$1" 2>/dev/null; }
+
+partition() { # makes sure that it is one, and that nobody uses it
+  [ -b "${1:-}" ] || die "Bitte eine Partition angeben, zum Beispiel /dev/nvme0n1p2 (Liste: rettung)"
+  [ -n "$(typ "$1")" ] || die "Auf $1 ist kein Dateisystem, das ich erkenne"
+  ! findmnt -rn -S "$1" >/dev/null || die "$1 ist noch eingehängt, erst: rettung aus"
+}
+
+uebersicht() {
+  lsblk -e 1,7,31 -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT,MODEL
+  cat <<'TEXT'
+
+  rettung pruefen /dev/X       Dateisystem prüfen, ändert nichts
+  rettung reparieren /dev/X    Dateisystem reparieren
+  rettung lesen /dev/X         zum Lesen einhängen, unter /mnt
+  rettung schreiben /dev/X     zum Lesen und Schreiben einhängen
+  rettung system [/dev/X]      in ein installiertes Linux wechseln (Passwort, Updates, ...)
+  rettung aus                  alles wieder aushängen
+  reboot                       Rettungssystem beenden und neu starten
+
+  Daten von einem defekten Laufwerk zuerst sichern: ddrescue
+  Verlorene Partitionen suchen: testdisk     Zustand der SSD: smartctl -a /dev/nvme0
+TEXT
+}
+
+einhaengen() { # partition, ro or rw, folder
+  local art options
+  art="$(typ "$1")"
+  mkdir -p "$3"
+  if [ "$2" = ro ]; then
+    # These also keep the kernel from writing what was still pending.
+    case "$art" in
+      ext3|ext4) options=ro,noload ;;
+      xfs) options=ro,norecovery ;;
+      btrfs) options=ro,rescue=nologreplay ;;
+      *) options=ro ;;
+    esac
+  else
+    options=rw
+  fi
+  case "$art" in
+    ntfs)
+      if [ "$2" = ro ]; then
+        ntfs-3g -o ro "$1" "$3" 2>/dev/null || mount -t ntfs3 -o ro "$1" "$3"
+      else
+        ntfs-3g -o rw "$1" "$3"
+      fi ;;
+    BitLocker) echo "$1 ist mit BitLocker verschlüsselt, das geht hier nicht." >&2; return 1 ;;
+    apfs) echo "$1 gehört zu macOS (APFS), das kann Linux nicht einhängen." >&2; return 1 ;;
+    vfat) mount -o "$options,utf8" "$1" "$3" ;;
+    *) mount -o "$options" "$1" "$3" ;;
+  esac || return 1
+  if [ "$2" = rw ] && findmnt -rn -o OPTIONS "$3" | grep -qE '^ro(,|$)'; then
+    echo "Achtung: $1 ließ sich nur zum Lesen einhängen." >&2
+    [ "$art" != ntfs ] || echo "Meist ist Windows nur im Ruhezustand oder Schnellstart: dort einmal richtig herunterfahren (shutdown /s /t 0)." >&2
+  fi
+}
+
+pruefen() { # partition, check or repair
+  local art code=0
+  art="$(typ "$1")"
+  echo "$1: $art"
+  if [ "$2" = check ]; then
+    case "$art" in
+      ext2|ext3|ext4) e2fsck -fn "$1" ;;
+      vfat) fsck.vfat -n "$1" ;;
+      exfat) fsck.exfat -n "$1" ;;
+      btrfs) btrfs check --readonly "$1" ;;
+      xfs) xfs_repair -n "$1" ;;
+      f2fs) fsck.f2fs --dry-run "$1" ;;
+      ntfs) ntfsfix -n "$1" ;;
+      *) die "$art kann ich nicht prüfen" ;;
+    esac || code=$?
+    if [ $code = 0 ]; then echo "Keine Fehler gefunden."; else echo "Es gibt Fehler (Code $code). Reparieren: rettung reparieren $1"; fi
+    return $code
+  fi
+  case "$art" in
+    ext2|ext3|ext4) e2fsck -fy "$1" || code=$?; [ $code -gt 2 ] || code=0 ;;
+    vfat) fsck.vfat -a "$1" || code=$?; [ $code -gt 1 ] || code=0 ;;
+    exfat) fsck.exfat -y "$1" || code=$?; [ $code -gt 1 ] || code=0 ;;
+    xfs) xfs_repair "$1" || code=$? ;;
+    f2fs) fsck.f2fs -f "$1" || code=$? ;;
+    ntfs) ntfsfix "$1" || code=$?
+      echo "Linux behebt bei NTFS nur einfache Fehler. Gründlich geht es unter Windows, das seine Prüfung beim nächsten Start selbst macht, oder mit: chkdsk /f" ;;
+    btrfs) die "Bei Btrfs kann eine automatische Reparatur mehr zerstören. Erst Daten sichern (rettung lesen $1), dann: btrfs check --repair $1" ;;
+    *) die "$art kann ich nicht reparieren" ;;
+  esac
+  if [ $code = 0 ]; then echo "Fertig."; else echo "Nicht alles ließ sich reparieren (Code $code)."; fi
+  return $code
+}
+
+aus() {
+  cd /
+  findmnt -rn -o TARGET | grep "^$base/" | tac | while read -r ziel; do
+    umount "$(printf '%b' "$ziel")"
+  done
+  ! findmnt -rn -o TARGET | grep -q "^$base/" || die "Nicht alles ließ sich aushängen. Ist noch eine Datei offen oder jemand in dem Ordner?"
+  rmdir "${base:?}"/* 2>/dev/null # only empty folders
+  sync
+  echo "Alles ist ausgehängt."
+}
+
+system() {
+  local p d link platte start ordner ziel=$base/system suche=$base/suche
+  local -a gefunden=()
+  ! findmnt -rn "$ziel" >/dev/null || die "Es ist schon ein System eingehängt, erst: rettung aus"
+  if [ -n "${1:-}" ]; then
+    partition "$1"; gefunden=("$1")
+  else
+    for p in $(lsblk -rnpo NAME,FSTYPE | awk '$2 ~ /^(ext[234]|btrfs|xfs|f2fs)$/ {print $1}'); do
+      findmnt -rn -S "$p" >/dev/null && continue
+      einhaengen "$p" ro "$suche" 2>/dev/null || continue
+      if [ -e "$suche/etc/os-release" ] || [ -L "$suche/etc/os-release" ]; then gefunden+=("$p"); fi
+      umount "$suche"
+    done
+  fi
+  case ${#gefunden[@]} in
+    0) die "Kein installiertes Linux gefunden" ;;
+    1) ;;
+    *) die "Mehrere gefunden, bitte eins angeben:$(printf '\n  rettung system %s' "${gefunden[@]}")" ;;
+  esac
+  p="${gefunden[0]}"
+  einhaengen "$p" rw "$ziel" || die "$p ließ sich nicht einhängen, vielleicht hilft: rettung reparieren $p"
+  # the boot partition of the same drive, where Raspberry Pi OS has it
+  platte="$(lsblk -rnpo PKNAME "$p" | head -1)"
+  start="$(lsblk -rnpo NAME,FSTYPE "$platte" | awk '$2 == "vfat" {print $1; exit}')"
+  if [ -n "$start" ]; then
+    for ordner in boot/firmware boot; do
+      if [ -d "$ziel/$ordner" ]; then
+        if mount -o utf8 "$start" "$ziel/$ordner"; then echo "$start ist /$ordner"; else echo "Achtung: $start ließ sich nicht als /$ordner einhängen" >&2; fi
+        break
+      fi
+    done
+  fi
+  for d in dev proc sys; do mount --rbind "/$d" "$ziel/$d" && mount --make-rslave "$ziel/$d"; done
+  mount -t tmpfs tmpfs "$ziel/run"
+  if [ -L "$ziel/etc/resolv.conf" ]; then # often a link into /run
+    link="$(readlink "$ziel/etc/resolv.conf")"
+    case "$link" in
+      /run/*|../run/*) link="$ziel/run/${link#*run/}"; mkdir -p "${link%/*}"; cp /etc/resolv.conf "$link" 2>/dev/null ;;
+    esac
+  fi
+  echo "Du bist jetzt im installierten System auf $p. Zurück mit: exit"
+  echo "Passwort neu setzen: passwd BENUTZER     Update zu Ende bringen: dpkg --configure -a"
+  d=/bin/sh; [ ! -x "$ziel/bin/bash" ] || d=/bin/bash
+  chroot "$ziel" "$d" -c "cd /root; HOME=/root LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export HOME LANG PATH; exec $d"
+  aus
+}
+
+case "${1:-}" in
+  "") uebersicht ;;
+  pruefen|prüfen) partition "${2:-}"; pruefen "$2" check ;;
+  reparieren) partition "${2:-}"; pruefen "$2" repair ;;
+  lesen|schreiben)
+    partition "${2:-}"; ziel="$base/$(basename "$2")"
+    wie=rw; [ "$1" != lesen ] || wie=ro
+    einhaengen "$2" $wie "$ziel" && echo "$2 ist jetzt unter $ziel" ;;
+  system) system "${2:-}" ;;
+  aus) aus ;;
+  *) uebersicht; exit 1 ;;
+esac

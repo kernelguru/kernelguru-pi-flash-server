@@ -1,0 +1,23 @@
+#!/bin/sh
+# Starts in the small Linux, already inside the rescue system. The first line of the input is the password.
+read -r password
+/bin/busybox --install -s
+for pass in 1 2 3 4; do # dependencies load in whatever pass their needs are met
+  for m in /lib/rescue/*.ko; do [ -e "$m" ] && insmod "$m" 2>/dev/null; done
+done
+for l in "fd /proc/self/fd" "stdin fd/0" "stdout fd/1" "stderr fd/2"; do # the kernel doesn't make these
+  [ -e "/dev/${l%% *}" ] || ln -s "${l#* }" "/dev/${l%% *}"
+done
+hostname rettung
+echo "root:$password" | chpasswd 2>/dev/null || exit 1
+password=
+mkdir -p /run/sshd /var/empty /mnt
+chmod 755 /var/empty
+[ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N "" -C rettung -f /etc/ssh/ssh_host_ed25519_key
+if [ -c /dev/tty1 ]; then # for a screen and a keyboard
+  (gzip -dc /usr/share/bkeymaps/de/de.bmap.gz | loadkmap
+   while :; do getty -n -l /etc/rescue/shell 38400 tty1 linux; sleep 1; done) >/dev/tty1 2>&1 &
+fi
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}' > /run/fingerprint.new
+mv /run/fingerprint.new /run/fingerprint
+exec tini -s -- /usr/sbin/sshd -D -e

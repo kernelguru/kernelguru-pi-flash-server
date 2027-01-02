@@ -11,7 +11,7 @@ button{font:inherit;font-weight:600;border:1px solid var(--line);border-radius:1
 button.main{background:var(--main);border-color:var(--main);color:light-dark(#fff,#08213d)}button.bad{background:var(--bad);border-color:var(--bad);color:light-dark(#fff,#3a0b08)}
 button:disabled{opacity:.45;cursor:default}input:not([type=radio],[type=checkbox]),select{font:inherit;width:100%;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text)}
 .item{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid var(--line)}.item:first-of-type{border-top:0}
-.pick{display:flex;gap:10px;align-items:center;min-height:44px}.pick input{flex:none;width:20px;height:20px;accent-color:var(--main)}pre{background:var(--bg);padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.file{display:block}.file .row{margin-top:10px}.item b{display:block;overflow-wrap:anywhere}.soft{color:var(--soft);font-size:.9rem}.row{display:flex;gap:8px;flex-wrap:wrap}.err{color:var(--bad)}.ok{color:var(--good)}
+details{margin:1em 0}.pick{display:flex;gap:10px;align-items:center;min-height:44px}.pick input{flex:none;width:20px;height:20px;accent-color:var(--main)}pre{background:var(--bg);padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.file{display:block}.file .row{margin-top:10px}.item b{display:block;overflow-wrap:anywhere}.soft{color:var(--soft);font-size:.9rem}.row{display:flex;gap:8px;flex-wrap:wrap}.err{color:var(--bad)}.ok{color:var(--good)}
 progress{width:100%;height:14px;accent-color:var(--main)}code{background:var(--bg);padding:2px 6px;border-radius:6px;overflow-wrap:anywhere}
 dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--text);max-width:440px;padding:22px}dialog::backdrop{background:#0008}[hidden]{display:none!important}
 </style></head><body><main>
@@ -28,6 +28,8 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 <div class="row"><button id="backup">Backup erstellen</button></div></section>
 <section><h2>Startlaufwerk</h2><p class="soft">Zeigt, wovon der Pi startet. Danach kannst du es einmalig oder dauerhaft ändern. Der Pi muss dafür neu starten.</p>
 <div id="last"></div><div class="row"><button id="read">Auslesen</button></div></section>
+<section><h2>Rettungssystem</h2><p class="soft">Ein kleines Linux mit Werkzeugen zum Prüfen, Reparieren und Datenretten, auch für NTFS. Es läuft nur im Arbeitsspeicher des Pi, auch wenn sein eigenes System nicht mehr startet. Der Pi muss dafür neu starten.</p>
+<div class="row"><button id="rescue">Rettungssystem starten</button></div></section>
 <section><h2>Pi einmalig einrichten</h2><p class="soft">Auf dem Pi unter Raspberry Pi OS ausführen. Danach fragt er bei jedem Start zuerst diesen Server und startet ohne Auftrag normal weiter.</p>
 <p><code id="setup"></code></p></section>
 </div>
@@ -38,7 +40,7 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 </main><script>
 const $=i=>document.getElementById(i),gb=n=>n>=1e9?(n/1e9).toFixed(1).replace('.',',')+' GB':Math.max(1,Math.round(n/1e6))+' MB'
 const el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e}
-const BUSY=['starting','writing','reading','syncing','verifying','updating'],DRIVE={nvme:'NVMe-SSD',usb:'USB',sd:'SD-Karte'},KIND={NVMe:'nvme',USB:'usb','SD-Karte':'sd'}
+const BUSY=['starting','writing','reading','syncing','verifying','updating','loading','running','stopping'],DRIVE={nvme:'NVMe-SSD',usb:'USB',sd:'SD-Karte'},KIND={NVMe:'nvme',USB:'usb','SD-Karte':'sd'}
 const order=o=>o?[...o.replace(/^0x/,'')].reverse().map(c=>({1:'SD-Karte',2:'Netzwerk',4:'USB',6:'NVMe-SSD',7:'HTTP',f:''}[c]??'?'+c)).filter(Boolean).join(' → '):'nicht festgelegt'
 let state,last='',choice,wanted
 function infos(i){const f=(i.disks||[]).find(d=>d.name===i.first),name=d=>d.kind+' · '+(d.model||d.name)+' · '+gb(d.size),line=(a,b)=>el('p',{},el('span',{className:'soft',textContent:a}),el('br'),b)
@@ -57,8 +59,14 @@ function drawJob(){const j=state.job,save=j?.kind==='backup',sets=j?.kind==='boo
  const cancel=t=>button(t||'Abbrechen','',()=>api('POST','/api/cancel',{}))
  const bar=(v,m)=>el('progress',m?{value:v,max:m}:{})
  if(!j)add(head('Kein Auftrag'),p('Wähle unten ein Image und tippe auf „Flashen“, oder erstelle ein Backup.','soft'))
- else if(j.phase==='armed')add(head('Bereit für den Pi'),p(save?'Backup':reads?'Startlaufwerk auslesen':j.image),p('Starte jetzt den Pi neu, mit LAN-Kabel. Der Auftrag gilt 30 Minuten.'),cancel())
+ else if(j.phase==='armed')add(head('Bereit für den Pi'),p(save?'Backup':reads?'Startlaufwerk auslesen':j.kind==='rescue'?'Rettungssystem':j.image),p('Starte jetzt den Pi neu, mit LAN-Kabel. Der Auftrag gilt 30 Minuten.'),cancel())
  else if(j.phase==='booting')add(head('Der Pi startet'),p('Mini-Linux wird geladen ('+j.pi+').'),bar(),cancel())
+ else if(j.kind==='rescue'&&j.phase==='loading')add(head('Das Rettungssystem wird geladen'),bar(j.done,j.total),cancel())
+ else if(j.kind==='rescue'&&j.phase==='running'){const c=t=>el('p',{},el('code',{textContent:t}));add(head('Das Rettungssystem läuft'),p('Anmelden mit:'),c('ssh root@'+j.addr),p('Einmal-Passwort:'),c(j.secret),p('Danach zeigt der Befehl rettung, was möglich ist. Mit Bildschirm und Tastatur geht es auch direkt am Pi, ohne Passwort.'),
+  el('details',{},el('summary',{textContent:'SSH warnt vor einem geänderten Schlüssel?'}),el('p',{className:'soft',textContent:'Das ist normal, weil das Rettungssystem bei jedem Start einen neuen hat. Fingerabdruck diesmal:'}),c(j.note),el('p',{className:'soft',textContent:'Alten Eintrag entfernen:'}),c('ssh-keygen -R '+j.addr)),
+  cancel('Rettung beenden und Pi normal starten'))}
+ else if(j.phase==='stopping')add(head('Das Rettungssystem wird beendet'),bar(),p('Der Pi hängt alle Laufwerke aus.'))
+ else if(j.phase==='done'&&j.kind==='rescue')add(head('Rettungssystem beendet'),p('Der Pi startet wieder normal.','soft'))
  else if(j.phase==='ready'&&reads){add(head('So startet der Pi'));if(state.last)add(...infos(state.last))
   const s=el('select',{id:'drive'},...Object.keys(DRIVE).map(k=>{const d=(j.disks||[]).filter(d=>KIND[d.kind]===k);return el('option',{value:k,textContent:DRIVE[k]+(d.length?d.some(x=>x.start)?'':' (nicht startfähig)':' (nicht angeschlossen)')})}))
   s.value=wanted||=Object.keys(DRIVE).find(k=>(j.disks||[]).some(d=>d.start&&KIND[d.kind]===k&&d.name!==state.last?.first))||'nvme';s.onchange=()=>wanted=s.value
@@ -67,7 +75,7 @@ function drawJob(){const j=state.job,save=j?.kind==='backup',sets=j?.kind==='boo
   el('div',{className:'row',style:'margin:12px 0'},button('Einmal davon starten','main',go(false)),button('Dauerhaft ändern …','',go(true))),
   p('Dauerhaft schreibt den Bootloader des Pi neu, vorher kommt noch eine Nachfrage. Das Netzwerk bleibt an erster Stelle, sonst erreicht dieser Server den Pi nicht mehr.','soft'),cancel('Nichts ändern, normal starten'))}
  else if(j.phase==='cancelled'&&reads)add(head('Der Pi startet normal'),p('Es wurde nichts geändert.','soft'))
- else if(j.phase==='ready'&&j.kind==='order'){const d=el('details',{},el('summary',{textContent:'Alle Bootloader-Einstellungen'}),el('pre',{textContent:j.config}));d.open=box.querySelector('details')?.open||false
+ else if(j.phase==='ready'&&j.kind==='order'){const d=el('details',{},el('summary',{textContent:'Alle Bootloader-Einstellungen'}),el('pre',{textContent:j.config}))
   add(head('Startreihenfolge dauerhaft ändern?'),p('Bisher: '+order(j.old)),p('Neu: '+order(j.order)),d,
   p('Der Pi ('+j.pi+') schreibt dabei seinen Bootloader neu. Schalte ihn nicht aus, bis hier „Fertig“ steht. Fällt der Strom aus, startet er womöglich nicht mehr und braucht eine Rettungs-SD-Karte aus dem Raspberry Pi Imager.'),
   el('div',{className:'row'},button('Bootloader schreiben','bad',()=>api('POST','/api/confirm',{order:j.order})),button('Zurück','',()=>api('POST','/api/back',{}))))}
@@ -87,9 +95,9 @@ function drawJob(){const j=state.job,save=j?.kind==='backup',sets=j?.kind==='boo
  else if(j.phase==='done'&&sets)add(el('h2',{textContent:'Fertig',className:'ok'}),p(j.kind==='boot'?'Der Pi startet jetzt einmal von: '+DRIVE[j.drive]+'. Danach gilt wieder die normale Reihenfolge.':'Der Pi hat die neue Reihenfolge bestätigt: '+order(j.order)+'. Er startet jetzt neu.'))
  else if(j.phase==='done')add(el('h2',{textContent:'Fertig',className:'ok'}),p(j.image+' steht auf '+j.target+' und wurde vollständig geprüft. Der Pi startet neu'+(j.drive&&!j.note?', einmal von: '+DRIVE[j.drive]:'')+'.'),...(j.note?[p(j.note,'err')]:[]))
  else add(head(j.phase==='expired'?'Auftrag abgelaufen':'Abgebrochen'),p('Der Pi startet beim nächsten Mal wieder normal.','soft'))
- if(state.lost)add(p('Der Pi hat sich seit über 25 Sekunden nicht gemeldet. Ist er noch an und verbunden?','err'))
- box.replaceChildren(...out)}
-function drawImages(){const busy=!!state.job&&BUSY.includes(state.job.phase);$('backup').disabled=$('read').disabled=busy;$('free').textContent='Frei auf dem Server: '+gb(state.free)
+ if(state.lost)add(p(j.kind==='rescue'&&j.phase==='running'?'Der Pi meldet sich gerade nicht. Das Rettungssystem läuft auch ohne Verbindung zu diesem Server weiter.':'Der Pi hat sich seit über 25 Sekunden nicht gemeldet. Ist er noch an und verbunden?','err'))
+ const was=box.querySelector('details')?.open;box.replaceChildren(...out);const d=box.querySelector('details');if(d&&was)d.open=true}
+function drawImages(){const busy=!!state.job&&BUSY.includes(state.job.phase);$('backup').disabled=$('read').disabled=$('rescue').disabled=busy;$('free').textContent='Frei auf dem Server: '+gb(state.free)
  $('images').replaceChildren(...(state.images.length?state.images.map(i=>{const f=button('Flashen','main',()=>api('POST','/api/arm',{ID:i.id}));f.disabled=busy
   const r=el('div',{className:'row'},f,button('Laden','',()=>{location.href='/api/download/'+i.id.split('/').map(encodeURIComponent).join('/')}));if(!i.fixed)r.append(button('Löschen','',async()=>{if(confirm(i.name+' löschen?'))await api('DELETE','/api/images/'+encodeURIComponent(i.name))}))
   return el('div',{className:'item file'},el('div',{},el('b',{textContent:i.name}),el('span',{className:'soft',textContent:gb(i.size)+' · '+new Date(i.time).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})})),r)})
@@ -104,6 +112,7 @@ function askName(d){const n=new Date(),z=x=>String(x).padStart(2,'0');$('savetex
 $('backup').onclick=()=>act(()=>api('POST','/api/backup',{}));$('saveno').onclick=()=>$('save').close()
 $('saveform').onsubmit=e=>{e.preventDefault();$('save').close();act(()=>api('POST','/api/start',{...choice,file:$('name').value}))}
 $('read').onclick=()=>{wanted='';act(()=>api('POST','/api/read',{}))}
+$('rescue').onclick=()=>act(()=>api('POST','/api/rescue',{}))
 $('no').onclick=()=>$('ask').close();$('yes').onclick=()=>{$('ask').close();act(()=>api('POST','/api/start',{...choice,after:!$('afterrow').hidden&&$('after').checked}))}
 $('pick').onclick=()=>$('file').click()
 $('file').onchange=()=>{const f=$('file').files[0];if(!f)return;$('file').value='';$('err').textContent='';const x=new XMLHttpRequest();x.open('PUT','/api/images/'+encodeURIComponent(f.name));x.setRequestHeader('X-Flash','1')

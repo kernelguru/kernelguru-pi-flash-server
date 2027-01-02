@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version: stable, cache: false }
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-arm cpio jq gdisk dosfstools mtools
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-arm cpio jq gdisk dosfstools mtools ntfs-3g exfatprogs sshpass kmod
       - name: Bootloader-Werkzeuge von Raspberry Pi zum Vergleichen
         run: |
           u=https://raw.githubusercontent.com/raspberrypi/rpi-eeprom/21f50c3f080d2429ecb0d29f5a428ebb6c234dc8

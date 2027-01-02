@@ -41,6 +41,25 @@ neue Reihenfolge gilt.
 - Währenddessen nicht ausschalten. Startet der Pi danach nicht mehr, hilft eine SD-Karte mit dem Bootloader aus dem
   Raspberry Pi Imager (*Misc utility images*).
 
+## Rettungssystem
+
+*Rettungssystem starten* tippen und den Pi neu starten. Er lädt ein Alpine-Linux in den Arbeitsspeicher, und die Seite zeigt
+Adresse und Einmal-Passwort für SSH. Der Befehl `rettung` zeigt Laufwerke und Möglichkeiten:
+
+| Befehl | |
+|---|---|
+| `rettung pruefen /dev/X`, `rettung reparieren /dev/X` | ext2/3/4, FAT, exFAT, XFS, F2FS, NTFS (nur einfache Fehler), Btrfs (nur prüfen) |
+| `rettung lesen /dev/X`, `rettung schreiben /dev/X` | unter `/mnt` einhängen, auch NTFS |
+| `rettung system` | in ein installiertes Linux wechseln, etwa um ein Passwort neu zu setzen |
+| `rettung aus` | alles aushängen |
+
+Dazu kommen `ddrescue`, `testdisk`, `sgdisk`, `parted`, `smartctl`, `nvme`, `rsync`, `scp` und mehr, `apk add` lädt weitere Programme.
+
+- Von selbst wird nichts eingehängt oder geändert. Beenden im Browser oder mit `reboot` hängt alles sauber aus.
+- Es läuft weiter, wenn der Flash-Server neu startet oder nicht erreichbar ist.
+- Bei jedem Start gibt es ein neues Passwort und einen neuen SSH-Schlüssel. Am Bildschirm des Pi geht es ohne Passwort.
+- macOS (APFS) und BitLocker gehen nicht, WLAN auch nicht.
+
 Ohne Auftrag bietet der Server nichts an, und der Pi startet normal von seinen eigenen Laufwerken.
 
 ## Server

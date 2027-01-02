@@ -114,7 +114,7 @@ func TestAll(t *testing.T) {
 			t.Fatalf("%s: %d, expected %d", what, got, code)
 		}
 	}
-	for _, p := range []string{"GET /api/state", "POST /api/arm", "POST /api/start", "POST /api/backup", "POST /api/boot", "POST /api/read", "POST /api/back", "POST /api/confirm", "GET /api/download/1/malum.img.gz", "PUT /api/images/a.img", "DELETE /api/images/a.img"} {
+	for _, p := range []string{"GET /api/state", "POST /api/arm", "POST /api/start", "POST /api/backup", "POST /api/boot", "POST /api/read", "POST /api/rescue", "POST /api/back", "POST /api/confirm", "GET /api/download/1/malum.img.gz", "PUT /api/images/a.img", "DELETE /api/images/a.img"} {
 		m, u, _ := strings.Cut(p, " ")
 		c, _ := call(m, u, nil, "")
 		want(p+" without login", c, 401)

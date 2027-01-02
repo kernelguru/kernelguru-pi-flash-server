@@ -267,6 +267,15 @@ func (s *server) handler() http.Handler {
 		}
 		answer(w, 200, map[string]bool{"ok": true})
 	})
+	user("POST /api/rescue", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := os.Stat(filepath.Join(s.boot, "rescue.tar.gz")); err != nil {
+			refuse(w, 500, "Auf dem Server fehlt das Rettungssystem")
+		} else if err := s.jobs.arm("rescue", "", ""); err != nil {
+			refuse(w, 409, err.Error())
+		} else {
+			answer(w, 200, map[string]bool{"ok": true})
+		}
+	})
 	user("POST /api/read", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.jobs.arm("drive", "", ""); err != nil {
 			refuse(w, 409, err.Error())
@@ -349,6 +358,9 @@ func (s *server) handler() http.Handler {
 			Boot  Boot
 		}
 		_ = body(r, &in)
+		if ip, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			s.jobs.reached(r.Header.Get("X-Flash-Token"), ip)
+		}
 		cmd, ok := s.jobs.poll(r.Header.Get("X-Flash-Token"), in.Disks, in.Boot)
 		if !ok {
 			refuse(w, 410, "beendet")
@@ -367,6 +379,14 @@ func (s *server) handler() http.Handler {
 			return
 		}
 		answer(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /agent/rescue", func(w http.ResponseWriter, r *http.Request) {
+		if ip, _, _ := net.SplitHostPort(r.RemoteAddr); !s.jobs.reached(r.Header.Get("X-Flash-Token"), ip) {
+			refuse(w, 410, "beendet")
+			return
+		}
+		w.Header().Set("Content-Type", "application/gzip") // not to be unpacked on the way
+		http.ServeFile(w, r, filepath.Join(s.boot, "rescue.tar.gz"))
 	})
 	mux.HandleFunc("POST /agent/backup", s.receive)
 	mux.HandleFunc("GET /agent/image", func(w http.ResponseWriter, r *http.Request) {

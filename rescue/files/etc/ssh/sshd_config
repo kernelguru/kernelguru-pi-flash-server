@@ -1,0 +1,7 @@
+PermitRootLogin yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+HostKey /etc/ssh/ssh_host_ed25519_key
+UseDNS no
+ClientAliveInterval 30
+Subsystem sftp /usr/lib/ssh/sftp-server
